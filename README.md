@@ -8,7 +8,7 @@ ASCII Rain runs on Windows, macOS and Linux. It works fully offline: no accounts
 
 ## Download and run
 
-Get the file for your computer from the project's Releases page.
+Get the file for your computer from the [Releases page](https://github.com/hunterrholderfield/ASCII-asmr-weather/releases).
 
 | System | File |
 | --- | --- |

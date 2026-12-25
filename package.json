@@ -23,5 +23,9 @@
   "devDependencies": {
     "electron": "45.8.2",
     "electron-builder": "26.18.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hunterrholderfield/ASCII-asmr-weather.git"
   }
 }
