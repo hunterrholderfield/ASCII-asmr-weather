@@ -1,0 +1,27 @@
+{
+  "name": "ascii-rain",
+  "productName": "ASCII Rain",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Falling ASCII rain with a soft, synthesized rain sound",
+  "license": "MIT",
+  "author": "ASCII Rain contributors",
+  "main": "src/main/main.js",
+  "desktopName": "ascii-rain.desktop",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "icons": "node scripts/make-icons.js",
+    "dist": "bash scripts/dist.sh",
+    "dist:win": "electron-builder --win --publish never",
+    "dist:mac": "electron-builder --mac --publish never",
+    "dist:linux": "electron-builder --linux --publish never"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  }
+}

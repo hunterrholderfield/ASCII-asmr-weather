@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASCII Rain</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="rain" role="img" aria-label="Characters falling like rain"></canvas>
+
+<div id="controls" role="group" aria-label="Controls">
+  <button id="sound" type="button" aria-pressed="true" title="Sound on or off (Space)">Sound on</button>
+  <label title="Volume (Up / Down)"><span>Volume</span>
+    <input id="volume" type="range" min="0" max="100" step="5"></label>
+  <label title="Rain (Left / Right)"><span>Rain</span>
+    <input id="intensity" type="range" min="0" max="100" step="5"></label>
+  <button id="theme" type="button" title="Change color (C)">Green</button>
+  <button id="fullscreen" type="button" title="Fullscreen (F)">Fullscreen</button>
+  <button id="hide" type="button" title="Hide the controls (H)">Hide</button>
+</div>
+
+<p id="notice" role="status"></p>
+
+<script src="rain.js"></script>
+<script src="sound.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

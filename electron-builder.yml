@@ -1,0 +1,52 @@
+appId: io.github.asciirain.app
+productName: ASCII Rain
+copyright: Copyright © ASCII Rain contributors
+directories:
+  output: dist
+  buildResources: build
+files:
+  - package.json
+  - LICENSE
+  - src/**/*
+  - build/icons/256x256.png
+electronLanguages: [en-US]
+npmRebuild: false
+# No auto-update, so no publish target or update metadata.
+publish: null
+afterPack: scripts/after-pack.js
+toolsets:
+  # Static AppImage runtime: users do not need libfuse2.
+  appimage: 1.0.3
+
+win:
+  icon: build/icon.ico
+  target:
+    - { target: portable, arch: x64 }
+    - { target: zip, arch: x64 }
+  artifactName: ASCII-Rain-${version}-windows-${arch}.${ext}
+portable:
+  artifactName: ASCII-Rain-${version}-windows-${arch}-portable.${ext}
+
+mac:
+  icon: build/icon.icns
+  category: public.app-category.entertainment
+  # "-" = ad-hoc signature. Apple Silicon refuses to run unsigned code.
+  # The hardened runtime needs a real certificate to be of use, so it is off.
+  # (electron-builder only signs on macOS; scripts/after-pack.js covers Linux.)
+  identity: "-"
+  hardenedRuntime: false
+  darkModeSupport: true
+  target:
+    - { target: zip, arch: [arm64, x64] }
+  artifactName: ASCII-Rain-${version}-macos-${arch}.${ext}
+
+linux:
+  icon: build/icons
+  category: AudioVideo
+  executableName: ascii-rain
+  syncDesktopName: true
+  synopsis: Falling ASCII rain with a soft rain sound
+  target:
+    - { target: AppImage, arch: x64 }
+    - { target: tar.gz, arch: x64 }
+  artifactName: ASCII-Rain-${version}-linux-x64.${ext}
