@@ -1,7 +1,10 @@
 name: Release
 
-# Push a tag such as v1.0.0 to build every download and create a draft release.
+# Push a tag such as v1.0.0 to build every download and create a draft release, or
+# publish a release with a new tag on GitHub and the downloads are added to it.
+# Run by hand on a branch, it only builds.
 on:
+  workflow_dispatch:
   push:
     tags: ['v*']
 
@@ -31,6 +34,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Check that the tag matches package.json
+        if: github.ref_type == 'tag'
         run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
       - run: npm ci
       - run: npm test
@@ -50,6 +54,7 @@ jobs:
 
   release:
     needs: build
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -60,12 +65,16 @@ jobs:
           pattern: downloads-*
           path: downloads
           merge-multiple: true
-      - name: Create a draft release
+      - name: Add the downloads to the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           cd downloads
           sha256sum ASCII-Rain-* > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes \
-            --title "ASCII Rain ${GITHUB_REF_NAME#v}" ASCII-Rain-* SHA256SUMS.txt
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber ASCII-Rain-* SHA256SUMS.txt
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes \
+              --title "ASCII Rain ${GITHUB_REF_NAME#v}" ASCII-Rain-* SHA256SUMS.txt
+          fi
