@@ -66,8 +66,8 @@ sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox
 | Up / Down | Volume |
 | Left / Right | Rain intensity |
 | C | Change color |
-| F or F11 | Fullscreen |
-| H | Hide or show the controls |
+| F (or F11 on Windows and Linux) | Fullscreen |
+| H, or double-click when hidden | Hide or show the controls |
 | Esc | Leave fullscreen |
 
 ## Run from source

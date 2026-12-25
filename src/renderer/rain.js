@@ -21,6 +21,7 @@
   const MAX_DPR = 2;
   const MAX_BACKING_PIXELS = 10e6; // a little over 4K; larger screens are upscaled slightly
   const MIN_BACKING_PIXELS = 1.6e6;
+  const RETRY_SECONDS = 300;
   const SLOW_FRAME = 0.04; // seconds; below 25 fps we trade sharpness for smoothness
   const MAX_DT = 0.1;
   const MAX_GLYPHS = 32; // per stream
@@ -116,6 +117,8 @@
       this._ratio = 1;
       this._maxPixels = MAX_BACKING_PIXELS;
       this._slowFor = 0;
+      this._smoothFor = 0;
+      this._retryAfter = RETRY_SECONDS;
       this._scale = 0;
       this._atlasKey = '';
       this._bands = new Array(BANDS).fill('');
@@ -138,6 +141,13 @@
         this.step(dt);
         this._watchPace(dt);
       };
+      // A graphics reset hands back blank canvases. The main one is redrawn every frame anyway, but
+      // the glyph atlases are drawn once, so make them again.
+      canvas.addEventListener?.('contextrestored', () => {
+        this._atlasKey = '';
+        this._buildAtlases();
+        this._draw();
+      });
       this.resize();
     }
 
@@ -160,10 +170,19 @@
     }
 
     // Machines without a usable GPU can't fill a 4K canvas at speed: after two slow seconds, lower the
-    // backing resolution a notch. One-way, so that it never oscillates.
+    // backing resolution a notch. A passing hitch should not blur the rain for good, so try full
+    // resolution again after a long smooth stretch, waiting twice as long after each new drop.
     _watchPace(dt) {
       if (dt > 0.25) return; // a pause, not a slow frame
       this._slowFor = dt > SLOW_FRAME ? this._slowFor + dt : Math.max(0, this._slowFor - dt * 2);
+      this._smoothFor = dt > SLOW_FRAME ? 0 : this._smoothFor + dt;
+      if (this._maxPixels < MAX_BACKING_PIXELS && this._smoothFor > this._retryAfter) {
+        this._smoothFor = 0;
+        this._retryAfter *= 2;
+        this._maxPixels = MAX_BACKING_PIXELS;
+        this.resize();
+        return;
+      }
       const pixels = this.canvas.width * this.canvas.height;
       if (this._slowFor < 2 || pixels <= MIN_BACKING_PIXELS) return;
       this._slowFor = 0;

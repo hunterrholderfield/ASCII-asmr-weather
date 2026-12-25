@@ -487,6 +487,7 @@
   const FADE_OUT_TAU = 0.09;
   const SUSPEND_AFTER_MS = 900; // fade-out plus output latency
   const TICK_MS = 250;
+  const RESUME_EVERY_TICKS = 6;
   const LOOK_AHEAD = 1.6; // seconds; covers background timers held to one per second
 
   class RainSound {
@@ -549,7 +550,14 @@
     _play() {
       if (this._ticker !== null) return;
       this._graph.fadeTo(1, FADE_IN_TAU);
-      const tick = () => this._graph.schedule(this.context.currentTime + LOOK_AHEAD);
+      let stalled = 0;
+      const tick = () => {
+        // The system suspends the context when the audio output fails, for
+        // example when a device goes away. Keep asking for it back.
+        stalled = this.context.state === 'running' ? 0 : stalled + 1;
+        if (stalled && stalled % RESUME_EVERY_TICKS === 0) this.context.resume().catch(() => {});
+        this._graph.schedule(this.context.currentTime + LOOK_AHEAD);
+      };
       tick();
       this._ticker = setInterval(tick, TICK_MS);
     }

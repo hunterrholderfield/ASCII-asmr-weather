@@ -180,6 +180,24 @@ test('resolution drops only after sustained slow frames, and has a floor', () =>
   for (let i = 0; i < 2000; i++) rain._watchPace(0.05);
   assert.ok(canvas.width < 1800 && canvas.width * canvas.height > 1.5e6);
   assert.equal(rain.width, 3840);
+  const smooth = (seconds) => { for (let i = 0; i < seconds * 60; i++) rain._watchPace(1 / 60); };
+  smooth(200);
+  assert.ok(canvas.width < 1800);
+  smooth(120);
+  assert.equal(canvas.width, 3840);
+  for (let i = 0; i < 60; i++) rain._watchPace(0.05);
+  smooth(400); // waits longer the second time
+  assert.ok(canvas.width < 3840);
+});
+
+test('glyphs are drawn again after a graphics reset', () => {
+  const canvas = fakeCanvas();
+  const listeners = {};
+  canvas.addEventListener = (type, fn) => { listeners[type] = fn; };
+  const rain = make(canvas);
+  const before = rain._layers.map((layer) => layer.atlas);
+  listeners.contextrestored();
+  rain._layers.forEach((layer, i) => assert.notEqual(layer.atlas, before[i]));
 });
 
 test('start and stop are idempotent and use one animation loop', () => {

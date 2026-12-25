@@ -146,7 +146,7 @@
     const hidden = document.body.classList.toggle('hidden-controls');
     if (hidden) {
       document.activeElement?.blur();
-      notify('Press H to show the controls', 2500);
+      notify('Press H or double-click to show the controls', 2500);
     } else wake();
   }
 
@@ -171,7 +171,10 @@
     c: () => { nextTheme(); notify(AsciiRain.THEMES[settings.theme].label); },
     f: toggleFullscreen,
     h: toggleControls,
-    Escape: () => { if (isFullscreen) toggleFullscreen(); },
+    Escape: () => {
+      if (isFullscreen) toggleFullscreen();
+      else if (document.body.classList.contains('hidden-controls')) toggleControls();
+    },
   };
   shortcuts.m = shortcuts[' '];
   shortcuts.F11 = shortcuts.f;
@@ -185,13 +188,20 @@
     if (tag === 'BUTTON' && (event.key === ' ' || event.key === 'Enter')) return;
     if (tag === 'INPUT' && event.key.startsWith('Arrow')) return;
 
-    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    let key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    // On layouts without Latin letters, go by the position of the key.
+    if (key.length === 1 && key > '\x7f' && /^Key[A-Z]$/.test(event.code)) {
+      key = event.code[3].toLowerCase();
+    }
     if (!Object.hasOwn(shortcuts, key)) return;
     event.preventDefault();
     if (event.repeat && !repeatable.test(key)) return;
     shortcuts[key]();
   });
 
+  $('rain').addEventListener('dblclick', () => {
+    if (document.body.classList.contains('hidden-controls')) toggleControls();
+  });
   addEventListener('pointermove', wake);
   addEventListener('pointerdown', wake);
   $('controls').addEventListener('input', wake);
