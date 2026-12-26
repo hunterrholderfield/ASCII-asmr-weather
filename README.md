@@ -1,6 +1,25 @@
-# ASCII Rain
+<div align="center">
 
 <img src="build/icons/128x128.png" width="96" alt="ASCII Rain icon">
+
+# ASCII Rain
+
+**The weather outside your window, drawn in falling text, with the sound that goes with it.**
+
+[![Latest release](https://img.shields.io/github/v/release/hunterrholderfield/ASCII-asmr-weather?label=release&color=2ea878)](https://github.com/hunterrholderfield/ASCII-asmr-weather/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/hunterrholderfield/ASCII-asmr-weather/total?color=2ea878)](https://github.com/hunterrholderfield/ASCII-asmr-weather/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/hunterrholderfield/ASCII-asmr-weather/ci.yml?branch=main&label=build)](https://github.com/hunterrholderfield/ASCII-asmr-weather/actions)
+[![License: MIT](https://img.shields.io/github/license/hunterrholderfield/ASCII-asmr-weather?color=2ea878)](LICENSE)
+![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2ea878)
+![Built with Electron](https://img.shields.io/badge/built%20with-Electron-2ea878)
+
+`ascii-art` &nbsp; `asmr` &nbsp; `live-weather` &nbsp; `ambient-sound` &nbsp; `electron` &nbsp; `offline-friendly` &nbsp; `no-telemetry`
+
+[Download](#download-and-run) · [Weather and privacy](#weather-and-privacy) · [Shortcuts](#shortcuts) · [Run from source](#run-from-source) · [How the sound is made](#how-the-sound-is-made)
+
+<img src="docs/demo.gif" width="800" alt="ASCII Rain cycling through rain, snow, a sunny fall day and a summer night with fireflies">
+
+</div>
 
 The weather outside, drawn in falling and drifting text, with the sound that goes with it. Open it and both begin; there is nothing to set up. It is meant for sleeping, reading or simply watching.
 
