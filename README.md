@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="build/icons/128x128.png" width="96" alt="ASCII Rain icon">
+<img src="build/icons/128x128.png" width="96" alt="ASCII Seasons &amp; Weather icon">
 
-# ASCII Rain
+# ASCII Seasons &amp; Weather
 
 **The weather outside your window, drawn in falling text, with the sound that goes with it.**
 
@@ -17,7 +17,7 @@
 
 [Download](#download-and-run) · [Weather and privacy](#weather-and-privacy) · [Shortcuts](#shortcuts) · [Run from source](#run-from-source) · [How the sound is made](#how-the-sound-is-made)
 
-<img src="docs/demo.gif" width="800" alt="ASCII Rain cycling through rain, snow, a sunny fall day and a summer night with fireflies">
+<img src="docs/demo.gif" width="800" alt="ASCII Seasons &amp; Weather cycling through rain, snow, a sunny fall day and a summer night with fireflies">
 
 </div>
 
@@ -45,7 +45,7 @@ The season is taken from the date and from which side of the equator you are on,
 
 Lightning never flashes the whole window and is left out when your system asks for reduced motion.
 
-ASCII Rain runs on Windows, macOS and Linux. There are no accounts, no telemetry and no updates in the background.
+ASCII Seasons &amp; Weather runs on Windows, macOS and Linux. There are no accounts, no telemetry and no updates in the background.
 
 ## Weather and privacy
 
@@ -62,6 +62,8 @@ Those two requests to Open-Meteo are the only ones the app makes. The window its
 ## Download and run
 
 Get the file for your computer from the [Releases page](https://github.com/hunterrholderfield/ASCII-asmr-weather/releases).
+
+The project was first called ASCII Rain, and the app in release 1.1.0 still carries that name: the downloads start with `ASCII-Rain-` and the app opens as **ASCII Rain**. It is the same app.
 
 | System | File |
 | --- | --- |
