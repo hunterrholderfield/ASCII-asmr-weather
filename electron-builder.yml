@@ -1,6 +1,6 @@
 appId: io.github.asciirain.app
-productName: ASCII Rain
-copyright: Copyright © ASCII Rain contributors
+productName: "ASCII Seasons & Weather"
+copyright: "Copyright © ASCII Seasons & Weather contributors"
 directories:
   output: dist
   buildResources: build
@@ -23,9 +23,9 @@ win:
   target:
     - { target: portable, arch: x64 }
     - { target: zip, arch: x64 }
-  artifactName: ASCII-Rain-${version}-windows-${arch}.${ext}
+  artifactName: ASCII-Seasons-Weather-${version}-windows-${arch}.${ext}
 portable:
-  artifactName: ASCII-Rain-${version}-windows-${arch}-portable.${ext}
+  artifactName: ASCII-Seasons-Weather-${version}-windows-${arch}-portable.${ext}
 
 mac:
   icon: build/icon.icns
@@ -38,15 +38,15 @@ mac:
   darkModeSupport: true
   target:
     - { target: zip, arch: [arm64, x64] }
-  artifactName: ASCII-Rain-${version}-macos-${arch}.${ext}
+  artifactName: ASCII-Seasons-Weather-${version}-macos-${arch}.${ext}
 
 linux:
   icon: build/icons
   category: AudioVideo
-  executableName: ascii-rain
+  executableName: ascii-seasons-weather
   syncDesktopName: true
-  synopsis: Falling ASCII rain with a soft rain sound
+  synopsis: The weather and season outside, in falling ASCII with soft sound
   target:
     - { target: AppImage, arch: x64 }
     - { target: tar.gz, arch: x64 }
-  artifactName: ASCII-Rain-${version}-linux-x64.${ext}
+  artifactName: ASCII-Seasons-Weather-${version}-linux-x64.${ext}

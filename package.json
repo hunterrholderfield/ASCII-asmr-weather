@@ -1,13 +1,13 @@
 {
-  "name": "ascii-rain",
-  "productName": "ASCII Rain",
-  "version": "1.1.0",
+  "name": "ascii-seasons-weather",
+  "productName": "ASCII Seasons & Weather",
+  "version": "1.2.0",
   "private": true,
   "description": "The weather outside in falling ASCII, with soft synthesized sound",
   "license": "MIT",
-  "author": "ASCII Rain contributors",
+  "author": "ASCII Seasons & Weather contributors",
   "main": "src/main/main.js",
-  "desktopName": "ascii-rain.desktop",
+  "desktopName": "ascii-seasons-weather.desktop",
   "scripts": {
     "start": "electron .",
     "test": "node --test",

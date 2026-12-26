@@ -63,7 +63,7 @@ Those two requests to Open-Meteo are the only ones the app makes. The window its
 
 Get the file for your computer from the [Releases page](https://github.com/hunterrholderfield/ASCII-asmr-weather/releases).
 
-The project was first called ASCII Rain, and the app in release 1.1.0 still carries that name: the downloads start with `ASCII-Rain-` and the app opens as **ASCII Rain**. It is the same app.
+Until version 1.2.0 the app was called ASCII Rain. If you used it under that name, your city and other settings carry over; you can delete the old app.
 
 | System | File |
 | --- | --- |
@@ -76,16 +76,16 @@ The apps are not signed with a paid developer certificate, so Windows and macOS 
 
 ### Windows
 
-1. Double-click the portable `.exe`. For the `.zip`, choose **Extract All** first, then open `ASCII Rain.exe` in the extracted folder.
+1. Double-click the portable `.exe`. For the `.zip`, choose **Extract All** first, then open `ASCII Seasons & Weather.exe` in the extracted folder.
 2. If "Windows protected your PC" appears, choose **More info**, then **Run anyway**.
 
 If there is no **Run anyway** button, or Smart App Control blocks the app, your Windows settings do not allow unsigned apps. Run it from source instead.
 
 ### macOS
 
-1. Double-click the `.zip`, then move **ASCII Rain** to your Applications folder.
+1. Double-click the `.zip`, then move **ASCII Seasons & Weather** to your Applications folder.
 2. Open it. macOS says it could not verify the app. Choose **Done** (not **Move to Trash**).
-3. Open **System Settings > Privacy & Security**, scroll down to **Security**, and choose **Open Anyway** next to the message about ASCII Rain.
+3. Open **System Settings > Privacy & Security**, scroll down to **Security**, and choose **Open Anyway** next to the message about ASCII Seasons & Weather.
 4. Confirm with **Open Anyway** and your password or Touch ID.
 
 macOS remembers this, so afterwards it opens normally. On macOS 13 and 14 you can instead Control-click the app and choose **Open**.
@@ -95,16 +95,16 @@ macOS remembers this, so afterwards it opens normally. On macOS 13 and 14 you ca
 AppImage:
 
 ```sh
-chmod +x ASCII-Rain-*.AppImage
-./ASCII-Rain-*.AppImage
+chmod +x ASCII-Seasons-Weather-*.AppImage
+./ASCII-Seasons-Weather-*.AppImage
 ```
 
 Or the archive:
 
 ```sh
-tar -xzf ASCII-Rain-*-linux-x64.tar.gz
-cd ASCII-Rain-*-linux-x64
-./ascii-rain
+tar -xzf ASCII-Seasons-Weather-*-linux-x64.tar.gz
+cd ASCII-Seasons-Weather-*-linux-x64
+./ascii-seasons-weather
 ```
 
 Ubuntu 23.10 and later, and some other systems, restrict the feature that Chromium's sandbox uses. There the AppImage starts without that sandbox, and the archive version stops with a message about `chrome-sandbox`. To run the archive version with the sandbox on, give the helper the permissions it asks for, once, from inside the folder:

@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, Menu, ipcMain, nativeTheme, session } = require('electron');
@@ -9,6 +10,12 @@ const INDEX_FILE = path.join(__dirname, '..', 'renderer', 'index.html');
 const INDEX_URL = pathToFileURL(INDEX_FILE).href;
 const BACKGROUND = '#05080a';
 const isMac = process.platform === 'darwin';
+
+// The app was called ASCII Rain until 1.2.0. Where that version left its settings
+// (the chosen city, color, volume), keep using them rather than start afresh.
+// The folder is only looked at, never moved, so going back to an old version still works.
+const OLD_USER_DATA = path.join(app.getPath('appData'), 'ASCII Rain');
+if (fs.existsSync(OLD_USER_DATA)) app.setPath('userData', OLD_USER_DATA);
 
 // The only addresses the app ever contacts, and only from the main process.
 const WEATHER_URLS = [
@@ -56,7 +63,7 @@ function createWindow() {
     height: 720,
     minWidth: 360,
     minHeight: 280,
-    title: 'ASCII Rain',
+    title: 'ASCII Seasons & Weather',
     show: false,
     backgroundColor: BACKGROUND,
     // Windows and macOS take the icon from the application itself.

@@ -46,10 +46,10 @@ get_rcodesign() {
 mkdir -p dist
 for target in "$@"; do
   case "$target" in
-    win) rm -rf dist/win-unpacked dist/ASCII-Rain-*-windows-* ;;
-    linux) rm -rf dist/linux-unpacked dist/ASCII-Rain-*-linux-* ;;
+    win) rm -rf dist/win-unpacked dist/ASCII-Seasons-Weather-*-windows-* ;;
+    linux) rm -rf dist/linux-unpacked dist/ASCII-Seasons-Weather-*-linux-* ;;
     mac)
-      rm -rf dist/mac dist/mac-arm64 dist/ASCII-Rain-*-macos-*
+      rm -rf dist/mac dist/mac-arm64 dist/ASCII-Seasons-Weather-*-macos-*
       if [ "$host" = Linux ] && [ -z "${RCODESIGN:-}" ]; then get_rcodesign; fi
       ;;
     *) echo "Unknown target: $target (use win, mac or linux)" >&2; exit 1 ;;
@@ -59,7 +59,7 @@ done
 
 cd dist
 rm -f -- *.blockmap
-files=(ASCII-Rain-*)
+files=(ASCII-Seasons-Weather-*)
 if command -v sha256sum >/dev/null; then sha256sum "${files[@]}"; else shasum -a 256 "${files[@]}"; fi > SHA256SUMS.txt
 echo
-ls -lh ASCII-Rain-* SHA256SUMS.txt
+ls -lh ASCII-Seasons-Weather-* SHA256SUMS.txt
