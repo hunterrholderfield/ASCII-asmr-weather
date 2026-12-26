@@ -16,7 +16,7 @@ html, body {
   user-select: none;
 }
 
-#sky, #rain { position: fixed; inset: 0; display: block; width: 100vw; height: 100vh; }
+#sky, #drift, #rain { position: fixed; inset: 0; display: block; width: 100vw; height: 100vh; }
 
 body.idle { cursor: none; }
 
@@ -79,6 +79,7 @@ button::after { content: "]"; opacity: 0.5; margin-left: 0.5ch; }
 /* Widest label in each, so the bar does not shift when the text changes. */
 #sound { min-width: 14ch; }
 #mode { min-width: 16ch; }
+#season { min-width: 17ch; }
 #theme { min-width: 11ch; }
 
 label { display: flex; align-items: center; gap: 8px; }

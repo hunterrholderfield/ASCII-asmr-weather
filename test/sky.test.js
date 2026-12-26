@@ -5,7 +5,9 @@ const AsciiSky = require('../src/renderer/sky.js');
 const AsciiRain = require('../src/renderer/rain.js');
 const { CLOUD_LAYERS, RAMP, GLYPHS, HORIZON, ZENITH, STARS, MAX_BIRDS, EASE_SECONDS, GLYPHS_PER_FRAME,
   bodyX, bodyY, lowness, moonLit, moonLight, skyLight, twilightFor, skyColor,
-  columnShare, makeCloudLayer, fillClouds, makeDisc } = AsciiSky.internals;
+  columnShare, makeCloudLayer, fillClouds, makeDisc,
+  FOG_BANKS, FOG_GLYPHS, FLASH_SECONDS, FLASH_REST,
+  fogColor, fogBlend, fogVeil, fogStars, fogClouds, windFactor, flashLevel, makeFogBank } = AsciiSky.internals;
 
 const THEME_NAMES = Object.keys(AsciiRain.THEMES);
 
@@ -20,17 +22,21 @@ function seeded(seed = 1) {
 }
 
 function fakeCanvas(w = 800, h = 600) {
-  const stats = { draws: 0, fills: 0, text: new Set(), bad: 0, canvases: 0 };
+  const stats = { draws: 0, fills: 0, text: new Set(), bad: 0, canvases: 0, log: null }; // log: every call, if an array
   const doc = { createElement: () => { stats.canvases++; return make(0, 0); } };
   function make(cw, ch) {
     const canvas = {
       ownerDocument: doc, clientWidth: cw, clientHeight: ch, width: 0, height: 0,
       getContext: () => ({
-        fillRect() { stats.fills++; },
+        fillRect(...args) {
+          stats.fills++;
+          stats.log?.push(['fill', this.fillStyle, this.globalAlpha, ...args]);
+        },
         clearRect() {},
         fillText(s) { stats.text.add(s); },
         drawImage(img, sx, sy, sw, sh, ...rest) {
           stats.draws++;
+          stats.log?.push(['draw', this.globalAlpha, sx, sy, sw, sh, ...rest]);
           if (sw === undefined) { // the short form: the whole image at (sx, sy)
             if (!Number.isFinite(sx) || !Number.isFinite(sy)) stats.bad++;
             return;
@@ -474,5 +480,326 @@ test('start and stop drive requestAnimationFrame', () => {
   } finally {
     delete globalThis.requestAnimationFrame;
     delete globalThis.cancelAnimationFrame;
+  }
+});
+
+// ---- fog, wind and lightning -------------------------------------------------------------------
+
+const STORM = { daylight: 0.25, isDay: true, progress: 0.4, moonPhase: 0.5, cloud: 1, rain: 1, birds: 0 };
+// Everything one frame draws, on a canvas made with fakeCanvas().
+const frameLog = (sky, canvas, dt = 1 / 60) => {
+  canvas.stats.log = [];
+  sky.step(dt);
+  const log = canvas.stats.log;
+  canvas.stats.log = null;
+  return log;
+};
+
+test('fog and wind are scene fields: 0 by default, clamped, and eased like the rest', () => {
+  const sky = make(fakeCanvas());
+  assert.deepEqual(sky._air, { fog: 0, wind: 0 });
+  sky.setScene({ ...DAY, fog: 0.5, wind: 0.2 });
+  assert.deepEqual(sky._air, { fog: 0.5, wind: 0.2 }, 'the first scene applies at once');
+  sky.setScene({ fog: 1, wind: 7 });
+  assert.deepEqual(sky._airTarget, { fog: 1, wind: 1 });
+  assert.equal(sky._air.fog, 0.5, 'nothing snaps');
+  sky.step(1 / 60);
+  assert.ok(sky._air.fog > 0.5 && sky._air.fog < 0.52 && sky._air.wind > 0.2 && sky._air.wind < 0.22);
+  run(sky, EASE_SECONDS);
+  assert.ok(sky._air.fog > 0.75 && sky._air.fog < 0.95);
+  run(sky, 30);
+  assert.deepEqual(sky._air, { fog: 1, wind: 1 });
+  sky.setScene({ fog: 'x', wind: NaN });
+  sky.setScene({ cloud: 0.3 });
+  assert.deepEqual(sky._airTarget, { fog: 1, wind: 1 }, 'missing or unusable values keep what was set');
+  sky.setScene({ fog: -2, wind: null });
+  assert.deepEqual(sky._airTarget, { fog: 0, wind: 1 });
+  run(sky, 40);
+  assert.equal(sky._air.fog, 0);
+  // A scene without them is a scene without fog or wind.
+  const plain = make(fakeCanvas());
+  plain.setScene(DAY);
+  run(plain, 5);
+  assert.deepEqual(plain._air, { fog: 0, wind: 0 });
+});
+
+test('fog takes the stars, dims the sun and moon, fades the clouds and flattens the sky', () => {
+  assert.equal(fogStars(0), 1);
+  assert.equal(fogStars(1), 0);
+  assert.equal(fogVeil(0), 1);
+  assert.ok(fogVeil(1) > 0.05 && fogVeil(1) < 0.25, 'a faint glow is left of the sun');
+  assert.ok(fogVeil(0.4) > 0.75, 'mist leaves it nearly alone');
+  for (let f = 0; f < 1; f += 0.1) {
+    assert.ok(fogStars(f + 0.1) <= fogStars(f) && fogVeil(f + 0.1) <= fogVeil(f));
+    for (const depth of [0, 1, 2]) assert.ok(fogClouds(f + 0.1, depth) <= fogClouds(f, depth));
+  }
+  for (const depth of [0, 1, 2]) {
+    assert.equal(fogClouds(0, depth), 1);
+    assert.ok(fogClouds(1, depth) > 0 && fogClouds(1, depth) < 0.3, 'clouds are barely there in thick fog');
+  }
+  assert.ok(fogClouds(0.6, 0) < fogClouds(0.6, 2), 'the low clouds go first');
+
+  // Mist lies on the horizon; thick fog reaches the top.
+  for (let at = 0; at <= 1; at += 0.1) assert.equal(fogBlend(0, at), 0);
+  assert.ok(fogBlend(0.4, 0.1) < 0.05 && fogBlend(0.4, HORIZON) > 0.2);
+  assert.ok(fogBlend(1, 0.05) > 0.35 && fogBlend(1, HORIZON) > 0.8 && fogBlend(1, 1) <= 1);
+  for (let at = 0; at < 0.7; at += 0.1) assert.ok(fogBlend(0.7, at + 0.1) > fogBlend(0.7, at));
+  const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  for (const name of THEME_NAMES) {
+    const pale = fogColor(name, 1), murk = fogColor(name, 0);
+    pale.concat(murk).forEach((v) => assert.ok(v >= 0 && v <= 255));
+    assert.ok(lum(pale) > lum(skyColor(name, 1, 0, 0.3)) + 15, `${name}: pale by day`);
+    assert.ok(lum(pale) < 130, 'but bright glyphs still read on it');
+    assert.ok(lum(murk) > luminance(AsciiRain.THEMES[name].background) && lum(murk) < 40, `${name}: murky at night`);
+  }
+
+  // In the sky itself: stars at night without fog, none in fog; the moon stays as a glow.
+  const night = { daylight: 0, isDay: false, progress: 0.5, moonPhase: 0.5, cloud: 0, rain: 0, birds: 0 };
+  const canvas = fakeCanvas();
+  const sky = make(canvas);
+  sky.setScene(night);
+  run(sky, 1);
+  assert.equal(sky._heavens.stars, true);
+  sky.setScene({ fog: 1 });
+  run(sky, 30);
+  assert.equal(sky._heavens.stars, false);
+  assert.equal(sky._heavens.body, true);
+  assert.equal(canvas.stats.bad, 0);
+});
+
+test('fog banks are long thin streaks of light glyphs, densest along the middle', () => {
+  const bank = makeFogBank(240, 5, seeded(4));
+  assert.deepEqual(makeFogBank(240, 5, seeded(4)).glyph, bank.glyph, 'the same seed gives the same fog');
+  const filledIn = (r) => bank.glyph.subarray(r * 240, (r + 1) * 240).filter(Boolean).length;
+  const all = bank.glyph.filter(Boolean).length / bank.glyph.length;
+  assert.ok(all > 0.25 && all < 0.9, `${all} of the cells`);
+  assert.ok(filledIn(2) > filledIn(0) && filledIn(2) > filledIn(4));
+  let runs = 0, longest = 0, length = 0;
+  for (let i = 0; i < bank.glyph.length; i++) {
+    if (!bank.glyph[i]) { length = 0; continue; }
+    assert.ok(FOG_GLYPHS.includes(GLYPHS[bank.glyph[i] - 1]), 'nothing round or heavy');
+    assert.ok(bank.level[i] < 3);
+    if (i % 240 === 0) length = 0;
+    if (!length) runs++;
+    longest = Math.max(longest, ++length);
+  }
+  assert.ok(longest > 25, 'streaks, not specks');
+  assert.ok(runs < 5 * 40);
+  for (const c of FOG_GLYPHS) assert.ok(!'oO08@&*#'.includes(c));
+  // Banks are stacked from the horizon up: the lowest appear first.
+  let last = 0;
+  for (const [at, rows, depth, alpha, from] of FOG_BANKS) {
+    assert.ok(at > last && at < 1 && rows >= 1 && depth >= 0 && depth < 3 && alpha > 0 && alpha <= 1 && from < 0.8);
+    if (at > HORIZON + 0.1) assert.ok(alpha <= 0.5, 'quiet where the splashes and the controls are');
+    if (at < 0.45) assert.ok(from > 0.5, 'high banks belong to thick fog');
+    last = at;
+  }
+  assert.ok(FOG_BANKS[0][0] > 0.3 && FOG_BANKS[0][0] < 0.45, 'thick fog veils the lower 60% of the window');
+});
+
+test('fog is drawn as a few copies per frame, more of them the thicker it is, and none without fog', () => {
+  const shown = (fog) => {
+    const canvas = fakeCanvas(1920, 1080);
+    const sky = make(canvas);
+    sky.setScene({ ...DAY, cloud: 0.2, birds: 0, fog });
+    run(sky, 3);
+    const draws = Array.from({ length: 60 }, () => frameLog(sky, canvas).filter((op) => op[0] === 'draw').length);
+    assert.equal(canvas.stats.bad, 0);
+    return { sky, canvas, banks: sky._banks.filter((b) => b.shown).length, draws: draws.sort((a, b) => a - b)[30] };
+  };
+  const none = shown(0), mist = shown(0.4), thick = shown(1);
+  assert.equal(none.banks, 0);
+  assert.ok(mist.banks >= 2 && mist.banks <= 6, `${mist.banks} banks of mist`);
+  assert.equal(thick.banks, FOG_BANKS.length);
+  assert.ok(mist.sky._banks.every((b) => !b.shown || b.at > 0.55), 'mist stays near the horizon');
+  assert.ok(mist.draws > none.draws && thick.draws > mist.draws);
+  assert.ok(thick.draws <= none.draws + 2 * FOG_BANKS.length, `${thick.draws} draws in a frame of thick fog`);
+  // The strips are tinted and thinned when they are made, so a frame copies them as they are.
+  assert.ok(frameLog(thick.sky, thick.canvas).every((op) => op[0] !== 'draw' || op[1] === 1 || op[1] === undefined));
+  // Fog drifts, and clears again without leaving anything behind.
+  const offsets = thick.sky._banks.map((b) => b.offset);
+  run(thick.sky, 5);
+  thick.sky._banks.forEach((b, i) => assert.notEqual(b.offset, offsets[i]));
+  thick.sky.setScene({ fog: 0 });
+  run(thick.sky, 40);
+  assert.equal(thick.sky._air.fog, 0);
+  const after = Array.from({ length: 60 }, () => frameLog(thick.sky, thick.canvas).filter((op) => op[0] === 'draw').length);
+  assert.ok(Math.abs(after.sort((a, b) => a - b)[30] - none.draws) <= 2, 'as many copies as before the fog');
+  // A resize in fog repaints all of it in the same frame.
+  Object.assign(mist.canvas, { clientWidth: 1000, clientHeight: 700 });
+  mist.sky.resize();
+  assert.ok(mist.sky._fog.every((d) => d.stamp === mist.sky._stamp));
+  mist.sky.setTheme('amber');
+  run(mist.sky, 1);
+  assert.equal(mist.canvas.stats.bad, 0);
+  for (const s of mist.canvas.stats.text) assert.ok(s.length === 1 && GLYPHS.includes(s));
+});
+
+test('wind makes clouds and fog drift faster, up to about five times, and keeps most birds away', () => {
+  assert.equal(windFactor(0), 1);
+  assert.ok(windFactor(1) >= 4.5 && windFactor(1) <= 5.5);
+  assert.equal(windFactor(9), windFactor(1));
+  const drifted = (wind) => {
+    const sky = make(fakeCanvas());
+    sky.setScene({ ...DAY, fog: 0.5, wind });
+    const clouds = sky._clouds.map((l) => l.offset), banks = sky._banks.map((b) => b.offset);
+    let flying = 0;
+    for (let i = 0; i < 30 * 240; i++) {
+      sky.step(1 / 30);
+      if (i === 299) { // after 10 s; nothing has wrapped yet
+        sky.moved = sky._clouds.map((l, j) => ((l.offset - clouds[j] + 1) % 1) * l.period);
+        sky.fogMoved = sky._banks.map((b, j) => ((b.offset - banks[j] + 1) % 1) * b.depth.period);
+      }
+      flying += sky._birds.filter((b) => b.active).length;
+    }
+    return { sky, moved: sky.moved, fogMoved: sky.fogMoved, flying };
+  };
+  const calm = drifted(0), breeze = drifted(0.5), gale = drifted(1);
+  calm.moved.forEach((px, i) => {
+    const today = CLOUD_LAYERS[i].speed * calm.sky._scale * 10;
+    assert.ok(Math.abs(px - today) < today * 0.01, 'no wind: the drift there always was');
+    assert.ok(breeze.moved[i] > px * 1.5 && gale.moved[i] > breeze.moved[i] * 1.2, 'faster with every step of wind');
+    assert.ok(gale.moved[i] > px * 4 && gale.moved[i] < px * 6);
+    // The layers keep their speeds relative to each other.
+    assert.ok(Math.abs(gale.moved[i] / gale.moved[0] - px / calm.moved[0]) < 0.01);
+  });
+  calm.fogMoved.forEach((px, i) => {
+    assert.ok(px > 0 && px < calm.moved[2], 'fog is slower than the near clouds');
+    assert.ok(breeze.fogMoved[i] > px && gale.fogMoved[i] > breeze.fogMoved[i]);
+  });
+  assert.ok(calm.flying > 0 && gale.flying < calm.flying * 0.6, `${gale.flying} against ${calm.flying} bird frames`);
+});
+
+test('lightning is a soft glow with one gentle flicker, not a strobe', () => {
+  assert.equal(flashLevel(0), 0);
+  assert.equal(flashLevel(-1), 0);
+  assert.equal(flashLevel(FLASH_SECONDS), 0);
+  assert.equal(flashLevel(NaN), 0);
+  assert.ok(Math.abs(flashLevel(0.08) - 1) < 1e-9, 'up within 80 ms');
+  assert.ok(FLASH_SECONDS > 0.6 && FLASH_SECONDS < 1, 'gone in under a second');
+  let peaks = 0, lowest = 1, last = 0, rising = true, most = 0;
+  for (let t = 0.001; t < FLASH_SECONDS; t += 0.001) {
+    const v = flashLevel(t);
+    assert.ok(v >= 0 && v <= 1);
+    most = Math.max(most, Math.abs(v - last));
+    if (rising && v < last) { peaks++; rising = false; }
+    if (!rising && v > last) { rising = true; lowest = Math.min(lowest, last); }
+    last = v;
+  }
+  assert.ok(peaks >= 1 && peaks <= 2, `${peaks} peaks`);
+  assert.ok(lowest >= 0.6, 'between them it dims a little; it never goes dark');
+  assert.ok(most < 0.03, 'no jumps: the light changes smoothly from one millisecond to the next');
+  assert.ok(last < 0.01);
+  assert.ok(FLASH_SECONDS + FLASH_REST >= 1, 'at most one sheet of lightning a second, well under 3 flashes a second');
+});
+
+test('flash() lights the clouds for under a second and leaves the sky exactly as it was', () => {
+  const canvas = fakeCanvas(1280, 800), twinCanvas = fakeCanvas(1280, 800);
+  const sky = make(canvas), twin = make(twinCanvas); // the same seed: the same sky, but no lightning
+  for (const each of [sky, twin]) {
+    each.setScene(STORM);
+    run(each, 2);
+  }
+  assert.deepEqual(frameLog(sky, canvas), frameLog(twin, twinCanvas));
+
+  assert.equal(sky.flash(1), true);
+  const draws = (log) => log.filter((op) => op[0] === 'draw').length;
+  let lit = 0, most = 0;
+  for (let i = 0; i < 90; i++) { // a second and a half
+    const mine = frameLog(sky, canvas), other = frameLog(twin, twinCanvas);
+    const extra = draws(mine) - draws(other);
+    most = Math.max(most, extra);
+    // Only the first frame sets anything up (the shape of the light, as flat cells).
+    if (i > 0) assert.equal(mine.length - other.length, extra);
+    else assert.ok(mine.length - other.length < 2000);
+    if (extra > 0) {
+      lit++;
+      assert.ok(i < FLASH_SECONDS * 60 + 1, 'nothing of it is left after it has died away');
+      // The light is laid over the clouds at a low alpha; what is underneath is drawn as ever.
+      const added = mine.filter((op) => op[0] === 'draw' && op[1] < 1);
+      assert.ok(added.length >= 4);
+      added.forEach((op) => assert.ok(op[1] > 0 && op[1] <= 1));
+    } else {
+      assert.deepEqual(mine, other);
+    }
+  }
+  assert.ok(lit > 30 && lit <= FLASH_SECONDS * 60, `${lit} frames of light`);
+  assert.ok(most < 50, `${most} more draws at most in a frame: the clouds are not drawn again`);
+  assert.deepEqual(sky._scene, twin._scene);
+  assert.deepEqual(sky._clouds.map((l) => l.offset), twin._clouds.map((l) => l.offset));
+  for (let i = 0; i < 30; i++) assert.deepEqual(frameLog(sky, canvas), frameLog(twin, twinCanvas));
+  assert.equal(canvas.stats.bad, 0);
+
+  // It is held to a budget: gentler the stronger it would be, half as strong at half the strength.
+  assert.ok(sky._flash.lift > 0 && sky._flash.lift < 0.12 && sky._flash.glow > 0 && sky._flash.glow <= 1);
+  const { lift, glow, boltCount } = sky._flash;
+  assert.ok(boltCount > 3, 'a strong flash under a full deck shows a thin bolt');
+  assert.equal(sky.flash(0.5), true);
+  sky.step(1 / 60);
+  assert.ok(Math.abs(sky._flash.lift - lift / 2) < 1e-9 && Math.abs(sky._flash.glow - glow / 2) < 1e-9);
+  assert.equal(sky._flash.boltCount, 0, 'and a weak one does not');
+});
+
+test('flashes never stack or follow each other closely; none with reduced motion', () => {
+  const canvas = fakeCanvas();
+  const sky = make(canvas);
+  sky.setScene(STORM);
+  run(sky, 1);
+  assert.equal(sky.flash(), true, 'full strength by default');
+  assert.equal(sky._flash.strength, 1);
+  sky.step(0.1);
+  const { at, strength } = sky._flash;
+  assert.equal(sky.flash(0.3), false, 'one at a time');
+  assert.deepEqual([sky._flash.at, sky._flash.strength], [at, strength]);
+  run(sky, FLASH_SECONDS);
+  assert.equal(sky.flash(1), false, 'and a moment of dark after it');
+  run(sky, FLASH_REST);
+  assert.equal(sky.flash(1), true);
+  // Asked for in every frame, there is still less than one a second.
+  let started = 0;
+  for (let i = 0; i < 600; i++) {
+    started += sky.flash(1);
+    sky.step(1 / 60);
+  }
+  assert.ok(started >= 6 && started <= 10 / (FLASH_SECONDS + FLASH_REST) + 1, `${started} flashes in 10 s`);
+  assert.equal(sky.flash(0), false);
+  assert.equal(sky.flash(-1), false);
+  run(sky, 2);
+  assert.equal(sky.flash('x'), true, 'an unusable strength is full strength');
+
+  // Reduced motion: an ongoing flash ends, and no new one starts.
+  sky.step(0.1);
+  sky.setReducedMotion(true);
+  assert.equal(flashLevel(sky._flash.t), 0);
+  assert.equal(sky.flash(1), false);
+  const lowAlpha = (log) => log.filter((op) => op[0] === 'draw' && op[4] === undefined && op[1] < 1).length;
+  for (let i = 0; i < 90; i++) assert.equal(lowAlpha(frameLog(sky, canvas)), 0, 'no light is laid over the sky');
+  sky.setReducedMotion(false);
+  assert.equal(sky.flash(1), true);
+
+  // In a clear sky there is nothing to light up: only a faint glow low on the horizon.
+  const clear = make(fakeCanvas());
+  clear.setScene({ ...STORM, cloud: 0, rain: 0 });
+  assert.equal(clear.flash(1), true);
+  run(clear, 0.1);
+  assert.ok(clear._flash.y > 0 && clear._flash.boltCount === 0);
+  sky.step(1 / 60);
+  assert.ok(clear._flash.lift < sky._flash.lift);
+
+  // Odd moments: no canvas, a resize or a new theme in mid-flash, a long pause.
+  assert.equal(make(fakeCanvas(0, 0)).flash(1), false);
+  for (const disturb of [(s, c) => { c.clientWidth = 640; s.resize(); }, (s) => s.setTheme('blue'), (s) => s.step(3600)]) {
+    const c = fakeCanvas();
+    const s = make(c);
+    s.setScene({ ...STORM, fog: 0.7, wind: 1 });
+    run(s, 1);
+    s.flash(1);
+    run(s, 0.1);
+    disturb(s, c);
+    run(s, 2);
+    assert.equal(c.stats.bad, 0);
+    assert.equal(s.flash(1), true);
+    run(s, 2);
+    assert.equal(c.stats.bad, 0);
   }
 });

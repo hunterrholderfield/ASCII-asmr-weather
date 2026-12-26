@@ -195,11 +195,30 @@ test('classify: the amount nudges the intensity but does not leave the band', ()
   assert.ok(wet < classify({ weather_code: 63, precipitation: 0 }).rain);
 });
 
-test('classify: snow is shown as cloud for now', () => {
+test('classify: snow falls under a full sky, harder for the heavier codes', () => {
   for (const code of [71, 73, 75, 77, 85, 86]) {
-    assert.deepEqual(classify({ weather_code: code, cloud_cover: 20, precipitation: 1 }),
-      { kind: 'cloudy', cloud: 1, rain: 0, snow: true, fog: false, thunder: false });
+    const w = classify({ weather_code: code, cloud_cover: 20, precipitation: 1 });
+    assert.deepEqual([w.kind, w.cloud, w.rain, w.snow, w.fog, w.thunder], ['cloudy', 1, 0, true, false, false]);
+    assert.ok(w.snowfall >= 0.3 && w.snowfall <= 0.9, String(code));
   }
+  assert.ok(classify({ weather_code: 75 }).snowfall > classify({ weather_code: 71 }).snowfall);
+  assert.equal(classify({ weather_code: 3 }).snowfall, 0);
+});
+
+test('classify: wind rises with speed and gusts, and words name the finer kinds', () => {
+  const wind = (speed, gusts) => classify({ weather_code: 3, wind_speed_10m: speed, wind_gusts_10m: gusts }).wind;
+  assert.equal(wind(5, 8), 0);
+  assert.equal(wind(undefined, undefined), 0);
+  assert.equal(wind('40', {}), 0);
+  assert.ok(wind(30, 0) > 0.3 && wind(30, 0) < 0.6);
+  assert.ok(wind(10, 70) > wind(10, 30));
+  assert.equal(wind(90, 120), 1);
+  assert.equal(wind(1e9, -4), 1);
+  assert.equal(classify({ weather_code: 53 }).detail, 'drizzle');
+  assert.equal(classify({ weather_code: 81 }).detail, 'showers');
+  assert.equal(classify({ weather_code: 67 }).detail, 'freezing rain');
+  assert.equal(classify({ weather_code: 99 }).detail, 'hail');
+  assert.equal(classify({ weather_code: 63 }).detail, '');
 });
 
 test('classify: an unknown code falls back on cloud cover and precipitation', () => {
@@ -233,7 +252,8 @@ test('classify: junk never throws and always gives a drawable answer', () => {
     assert.ok(Number.isFinite(w.rain) && w.rain >= 0 && w.rain <= 1);
     assert.equal(w.rain > 0, w.kind === 'rain');
     for (const flag of ['snow', 'fog', 'thunder']) assert.equal(typeof w[flag], 'boolean');
-    assert.deepEqual(Object.keys(w), ['kind', 'cloud', 'rain', 'snow', 'fog', 'thunder']);
+    assert.deepEqual(Object.keys(w), ['kind', 'cloud', 'rain', 'snow', 'fog', 'thunder', 'snowfall', 'wind', 'detail']);
+    assert.ok(w.snowfall >= 0 && w.snowfall <= 1 && w.wind >= 0 && w.wind <= 1 && typeof w.detail === 'string');
   }
   // Strings are not numbers: this is not rain.
   assert.equal(classify({ weather_code: '61' }).kind, 'clear');
@@ -249,7 +269,7 @@ test('urlFor: one host, 2-decimal coordinates, the documented fields', () => {
   assert.equal(url.searchParams.get('latitude'), '41.85');
   assert.equal(url.searchParams.get('longitude'), '-87.65');
   assert.equal(url.searchParams.get('current'),
-    'weather_code,cloud_cover,precipitation,rain,showers,snowfall,is_day,temperature_2m');
+    'weather_code,cloud_cover,precipitation,rain,showers,snowfall,is_day,temperature_2m,wind_speed_10m,wind_gusts_10m');
 });
 
 test('urlFor: every place, and whatever else is passed in', () => {
@@ -272,6 +292,7 @@ test('getWeather: success', async () => {
     ok: true,
     place: { name: 'Chicago', latitude: 41.85, longitude: -87.65, timeZone: 'America/Chicago' },
     kind: 'clear', cloud: 0.05, rain: 0, snow: false, fog: false, thunder: false,
+    snowfall: 0, wind: 0, detail: '',
     code: 0, temperature: 21.3, isDay: true, fetchedAt: 1234,
   });
   assert.equal(fetch.calls.length, 1);
@@ -373,7 +394,7 @@ test('getWeather: hostile values are dropped or clamped', async () => {
     assert.ok(weather.temperature === null || (weather.temperature >= -100 && weather.temperature <= 70));
     assert.ok([true, false, null].includes(weather.isDay));
     assert.deepEqual(Object.keys(weather),
-      ['ok', 'place', 'kind', 'cloud', 'rain', 'snow', 'fog', 'thunder', 'code', 'temperature', 'isDay', 'fetchedAt']);
+      ['ok', 'place', 'kind', 'cloud', 'rain', 'snow', 'fog', 'thunder', 'snowfall', 'wind', 'detail', 'code', 'temperature', 'isDay', 'fetchedAt']);
     return weather;
   };
 

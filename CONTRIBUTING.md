@@ -18,7 +18,8 @@ A few things to keep to:
 | `src/main/` | Electron window, security settings and the `window.desktop` bridge |
 | `src/main/weather.js`, `places.json` | The weather lookup and the city of each time zone |
 | `src/renderer/rain.js` | The falling text |
-| `src/renderer/sky.js` | Sky, sun, moon, stars, clouds and birds |
+| `src/renderer/sky.js` | Sky, sun, moon, stars, clouds, fog, lightning and birds |
+| `src/renderer/drift.js` | Snow, leaves, blossom and fireflies |
 | `src/renderer/sun.js`, `scene.js` | Where the sun is, and which scene the weather gives |
 | `src/renderer/sound.js` | The sound |
 | `src/renderer/app.js`, `index.html`, `style.css` | Controls, shortcuts and settings |

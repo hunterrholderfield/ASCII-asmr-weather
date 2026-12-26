@@ -23,6 +23,11 @@ test('loads without WebAudio and stays idle until started', () => {
   sound.setScene({ rain: 0, birds: 1, wind: 0.25 });
   sound.setScene({ night: 2, wind: 'breezy' });
   sound.setScene();
+  sound.setScene({ snow: 1, drips: 0.7, cicadas: 0.6, frogs: 0.8, storm: 1 });
+  sound.setScene({ snow: -4, frogs: 'many', storm: 9 });
+  sound.thunder();
+  sound.thunder({ delay: 2, strength: 0.3 });
+  sound.thunder({ delay: -1, strength: NaN });
   sound.stop();
   assert.equal(sound.running, false);
   assert.equal(sound.context, null);
@@ -425,6 +430,321 @@ test('start() waits only for the main part of the scene; the rest and later scen
     assert.equal(sound.running, false);
   } finally {
     if (sound) sound.stop(); // or its timer would keep the test alive
+    delete globalThis.AudioContext;
+  }
+});
+
+const COS = Float64Array.from({ length: 1024 }, (_, i) => Math.cos((2 * Math.PI * i) / 1024));
+
+/** The part of the energy between two frequencies, from a plain Fourier sum over a few windows. */
+function shareBetween(x, rate, low, high) {
+  const N = 1024;
+  let inside = 0;
+  let total = 0;
+  const windowed = new Float64Array(N);
+  for (let start = 0; start + N <= x.length; start += Math.max(N, Math.floor((x.length - N) / 6))) {
+    for (let i = 0; i < N; i++) windowed[i] = x[start + i] * (0.5 - 0.5 * COS[i]);
+    for (let k = 1; k < N / 2; k++) {
+      let re = 0;
+      let im = 0;
+      for (let i = 0; i < N; i++) {
+        const turn = (k * i) % N;
+        re += windowed[i] * COS[turn];
+        im -= windowed[i] * COS[(turn + 3 * N / 4) % N]; // the sine
+      }
+      const f = (k * rate) / N;
+      total += re * re + im * im;
+      if (f >= low && f < high) inside += re * re + im * im;
+    }
+  }
+  return inside / total;
+}
+
+test('flumps, peeps and croaks start and end in silence, never jump and are repeatable', () => {
+  const renders = [
+    [(seed) => RainSound.renderFlump({ seed }), 0.5, 1.5],
+    [(seed) => RainSound.renderPeep({ voice: seed }), 0.08, 0.2],
+    [(seed) => RainSound.renderCroak({ seed }), 0.15, 0.7],
+  ];
+  for (const [render, shortest, longest] of renders) {
+    for (let seed = 0; seed < 12; seed++) {
+      const sound = render(seed);
+      assert.ok(sound instanceof Float32Array);
+      assert.ok(sound.every(Number.isFinite));
+      assert.ok(Math.abs(peak(sound) - 1) < 1e-6);
+      assert.ok(Math.abs(sound[0]) < 1e-3);
+      assert.ok(Math.abs(sound[sound.length - 1]) < 1e-3);
+      assert.ok(biggestStep(sound) < 0.6, `step ${biggestStep(sound)}`);
+      assert.ok(sound.length >= shortest * RATE && sound.length <= longest * RATE, `${sound.length / RATE} s`);
+      const level = rms(sound);
+      assert.ok(level > 0.05 && level < 0.6, `rms ${level}`);
+      assert.deepEqual(sound, render(seed));
+      assert.notDeepEqual(sound, render(seed + 1));
+    }
+  }
+});
+
+test('a flump is a low thud, peepers whistle upward near 3 kHz and a croak is lower', () => {
+  for (let seed = 0; seed < 8; seed++) {
+    const flump = RainSound.renderFlump({ seed });
+    assert.ok(shareBetween(flump, RATE, 0, 1000) > 0.9, `flump ${seed}: ${shareBetween(flump, RATE, 0, 1000)} under 1 kHz`);
+    // Nothing sudden: the first hundredth of a second is far below what follows.
+    assert.ok(peak(flump.subarray(0, RATE / 100)) < 0.05);
+
+    const peep = RainSound.renderPeep({ voice: seed });
+    const { pitch } = pitchOf(peep);
+    assert.ok(pitch > 2300 && pitch < 3500, `peep ${seed}: ${pitch} Hz`);
+    const third = Math.floor(peep.length / 3);
+    const begins = pitchOf(peep.subarray(0, third)).pitch;
+    const ends = pitchOf(peep.subarray(peep.length - third)).pitch;
+    assert.ok(ends > begins * 1.03, `peep ${seed}: from ${begins} to ${ends} Hz`);
+
+    const croak = pitchOf(RainSound.renderCroak({ seed })).pitch;
+    assert.ok(croak > 300 && croak < 1500, `croak ${seed}: ${croak} Hz`);
+  }
+  const pitches = new Set();
+  for (let voice = 0; voice < 8; voice++) pitches.add(Math.round(pitchOf(RainSound.renderPeep({ voice })).pitch / 25));
+  assert.ok(pitches.size >= 5, 'different frogs have different pitches');
+});
+
+test('thunder swells in with no crack, is all low, rolls for seconds and dies away', () => {
+  const rate = RainSound.thunderRate(RATE);
+  assert.equal(rate, 12000);
+  assert.equal(RainSound.thunderRate(8000), 8000);
+  for (let seed = 0; seed < 10; seed++) {
+    const thunder = RainSound.renderThunder({ sampleRate: rate, seed });
+    assert.ok(thunder instanceof Float32Array);
+    assert.ok(thunder.every(Number.isFinite));
+    assert.deepEqual(thunder, RainSound.renderThunder({ sampleRate: rate, seed }));
+    assert.notDeepEqual(thunder, RainSound.renderThunder({ sampleRate: rate, seed: seed + 1 }));
+    const top = peak(thunder);
+    assert.ok(top > 0.25 && top < 1.5, `${seed}: peak ${top}`);
+    assert.ok(Math.abs(rms(thunder) - 0.08) < 1e-4);
+    assert.ok(thunder.length >= 8 * rate && thunder.length <= 13 * rate, `${thunder.length / rate} s`);
+    // No fast attack: the first tenth of a second stays far under the peak, and so does any 20 ms.
+    assert.ok(peak(thunder.subarray(0, rate / 10)) < 0.15 * top, `${seed}: begins at ${peak(thunder.subarray(0, rate / 10)) / top} of its peak`);
+    assert.ok(Math.abs(thunder[0]) < 1e-3 && Math.abs(thunder[thunder.length - 1]) < 1e-3);
+    assert.ok(rms(thunder.subarray(thunder.length - rate / 2)) < 0.02 * rms(thunder), `${seed}: has not died away`);
+    // Low: few zero crossings, and the energy where a rumble is.
+    assert.ok(pitchOf(thunder, rate).pitch < 220, `${seed}: ${pitchOf(thunder, rate).pitch} crossings a second`);
+    assert.ok(shareBetween(thunder, rate, 0, 200) > 0.65, `${seed}: ${shareBetween(thunder, rate, 0, 200)} under 200 Hz`);
+    assert.ok(shareBetween(thunder, rate, 0, 500) > 0.9, `${seed}: ${shareBetween(thunder, rate, 0, 500)} under 500 Hz`);
+    // It rolls: several seconds are within 12 dB of the loudest one.
+    const seconds = [];
+    for (let start = 0; start + rate <= thunder.length; start += rate) seconds.push(rms(thunder.subarray(start, start + rate)));
+    assert.ok(seconds.filter((level) => level > 0.25 * Math.max(...seconds)).length >= 3, `${seed}: ${seconds}`);
+
+    const right = RainSound.renderThunder({ sampleRate: rate, seed, channel: 1 });
+    assert.equal(right.length, thunder.length);
+    const c = correlation(thunder, right);
+    assert.ok(c > 0.2 && c < 0.9, `${seed}: correlation ${c}`);
+  }
+});
+
+test('the snow is a dark hush with only the faintest ticking over it', () => {
+  const [hush, flakes] = RainSound.SNOW_LAYERS.map(({ name, render, ...options }) => render({ ...options, seconds: 2, seed: 3 }));
+  assert.ok(shareBetween(hush, RATE, 0, 600) > 0.9, `${shareBetween(hush, RATE, 0, 600)} of the hush under 600 Hz`);
+  assert.ok(shareBetween(hush, RATE, 2000, RATE) < 0.005);
+  assert.ok(pitchOf(hush).pitch < 500, `hush ${pitchOf(hush).pitch} Hz`);
+  assert.ok(pitchOf(flakes).pitch > 1500, `flakes ${pitchOf(flakes).pitch} Hz`);
+  // Steady: no half second of the hush is far from any other.
+  const windows = [];
+  for (let start = 0; start + RATE / 2 <= hush.length; start += RATE / 2) windows.push(rms(hush.subarray(start, start + RATE / 2)));
+  assert.ok(Math.min(...windows) > 0.6 * Math.max(...windows), `${windows}`);
+  // And well under the rain, whose patter the flakes are a small fraction of.
+  const [body, , patter] = RainSound.LAYERS;
+  assert.ok(RainSound.SNOW_LAYERS[0].rms < body.rms);
+  assert.ok(RainSound.SNOW_LAYERS[1].rms < 0.15 * patter.rms);
+});
+
+test('renderCicadas: right size and level, no offset, repeatable, seamless, in its band, buzzing', () => {
+  const options = { seconds: 1, rms: 0.01 };
+  const left = RainSound.renderCicadas({ ...options, seed: 4, channel: 0 });
+  const right = RainSound.renderCicadas({ ...options, seed: 4, channel: 1 });
+  assert.ok(left instanceof Float32Array);
+  assert.equal(left.length, RATE);
+  assert.ok(left.every(Number.isFinite));
+  assert.ok(Math.abs(rms(left) - options.rms) < 1e-4);
+  assert.ok(Math.abs(mean(left)) < 1e-6);
+  assert.deepEqual(left, RainSound.renderCicadas({ ...options, seed: 4, channel: 0 }));
+  assert.notDeepEqual(left, RainSound.renderCicadas({ ...options, seed: 5, channel: 0 }));
+  assert.notDeepEqual(left, right);
+  assert.ok(Math.abs(left[0] - left[left.length - 1]) <= biggestStep(left));
+  for (let seed = 0; seed < 6; seed++) {
+    const drone = RainSound.renderCicadas({ seconds: 1, seed });
+    assert.ok(shareBetween(drone, RATE, 4000, 9000) > 0.9, `${seed}: ${shareBetween(drone, RATE, 4000, 9000)} between 4 and 9 kHz`);
+    // A steady drone, yet never still: it buzzes many times a second.
+    const tenths = [];
+    for (let start = 0; start + RATE / 10 <= drone.length; start += RATE / 10) tenths.push(rms(drone.subarray(start, start + RATE / 10)));
+    assert.ok(Math.min(...tenths) > 0.5 * Math.max(...tenths), `${seed}: ${tenths}`);
+    const fine = [];
+    for (let start = 0; start + 48 <= RATE / 10; start += 48) fine.push(rms(drone.subarray(start, start + 48)));
+    assert.ok(Math.min(...fine) < 0.5 * Math.max(...fine), `${seed}: no buzz`);
+  }
+  // One cicada alone buzzes a whole number of times in the loop, so the loop has no seam in its buzz either.
+  const one = RainSound.renderCicadas({ seconds: 0.5, seed: 2, count: 1 });
+  const envelope = (from) => rms(one.subarray(from, from + 24));
+  assert.ok(Math.abs(envelope(0) - envelope(one.length - 24)) < 0.5 * Math.max(envelope(0), envelope(one.length - 24)) + 1e-3);
+});
+
+test('the new parts of a scene are silent unless asked for, and within range', () => {
+  const mix = RainSound.sceneMix();
+  for (const key of ['snow', 'flumpPace', 'drips', 'dripPace', 'cicadas', 'frogs', 'frogCount', 'frogPace', 'storm', 'gale']) {
+    assert.equal(mix[key], 0, key);
+  }
+  for (const name of ['snow', 'drips', 'cicadas', 'frogs', 'storm']) {
+    assert.ok(name in RainSound.PARTS, name);
+    assert.deepEqual(RainSound.sceneMix({ [name]: 7 }), RainSound.sceneMix({ [name]: 1 }));
+    assert.deepEqual(RainSound.sceneMix({ [name]: -2 }), mix);
+    assert.deepEqual(RainSound.sceneMix({ [name]: 'lots' }), mix);
+    assert.ok(RainSound.sceneMix({ [name]: 1 })[name] > 0);
+  }
+  const frogs = (level) => RainSound.sceneMix({ frogs: level }).frogCount;
+  assert.ok(frogs(0.01) >= 1 && frogs(0.3) > frogs(0.01) && frogs(0.3) < frogs(1));
+  assert.equal(frogs(1), RainSound.PEEPERS.length);
+});
+
+test('the wind is what it was up to 0.8, and only above becomes a windy day', () => {
+  for (const wind of [0, 0.15, 0.25, 0.7, 0.8]) {
+    assert.equal(RainSound.sceneMix({ wind }).wind, wind);
+    assert.equal(RainSound.sceneMix({ wind }).gale, 0);
+  }
+  assert.ok(RainSound.sceneMix({ wind: 0.9 }).gale > 0);
+  assert.ok(Math.abs(RainSound.sceneMix({ wind: 1 }).gale - 1) < 1e-9);
+  assert.ok(RainSound.sceneMix({ wind: 1 }).wind > RainSound.sceneMix({ wind: 0.9 }).wind);
+  assert.ok(RainSound.sceneMix({ wind: 0.9 }).wind > 0.8);
+});
+
+test('parts that are not wanted are neither asked for nor in the graph', () => {
+  const ctx = fakeContext();
+  const graph = RainSound.buildGraph(ctx, null, { seed: 2, scene: { rain: 0, snow: 1, wind: 0.1 } });
+  assert.deepEqual(graph.missing(), ['snow', 'wind']);
+  graph.setScene({ snow: 0, wind: 0.25, drips: 0.7, birds: 0.1 });
+  assert.deepEqual(graph.missing(), ['drips', 'wind', 'birds']);
+  graph.setScene({ drips: 0, birds: 0, wind: 0, cicadas: 0.6, frogs: 0.8, storm: 1 });
+  assert.deepEqual(graph.missing(), ['storm', 'frogs', 'cicadas']);
+  assert.deepEqual(graph.awake(), []);
+  assert.equal(ctx.buffers, 0);
+});
+
+test('snow: two quiet loops and, a few times in a few minutes, a flump', () => {
+  const flumps = (snow) => {
+    const ctx = fakeContext();
+    const graph = RainSound.buildGraph(ctx, { snow: assetsFor('snow') }, { seed: 6, scene: { rain: 0, snow } });
+    assert.deepEqual(graph.awake(), ['snow']);
+    for (; ctx.currentTime < 1200; ctx.currentTime += 0.25) graph.schedule(ctx.currentTime + 1.6);
+    assert.equal(ctx.loops.size, RainSound.SNOW_LAYERS.length);
+    return 1200 / ctx.shots; // seconds from one to the next
+  };
+  const [light, full] = [0.3, 1].map(flumps);
+  assert.ok(full > 20 && full < 60, `every ${full} s at 1`);
+  assert.ok(light > full, `every ${light} s at 0.3`);
+});
+
+test('drips fall one at a time, every second or few, and fewer at a lower level', () => {
+  const fallen = (drips) => {
+    const ctx = fakeContext();
+    const graph = RainSound.buildGraph(ctx, { drips: assetsFor('drips') }, { seed: 7, scene: { rain: 0, drips } });
+    let most = 0;
+    for (; ctx.currentTime < 600; ctx.currentTime += 0.25) {
+      const before = ctx.shots;
+      graph.schedule(ctx.currentTime + 1.6);
+      most = Math.max(most, ctx.shots - before);
+    }
+    assert.ok(most <= 3, `${most} drips at once`);
+    assert.equal(ctx.loops.size, 2); // the damp air and the far drips
+    return ctx.shots / 600;
+  };
+  const [few, many] = [0.3, 1].map(fallen);
+  assert.ok(many > 0.25 && many < 1.25, `${many} drips per second at 1`);
+  assert.ok(few > 0.05 && few < many, `${few} drips per second at 0.3`);
+});
+
+test('cicadas drone in several groups; frogs peep about once a second each, more of them at a higher level', () => {
+  const ctx = fakeContext();
+  const graph = RainSound.buildGraph(ctx, { cicadas: assetsFor('cicadas') }, { seed: 8, scene: { rain: 0, cicadas: 0.6 } });
+  for (; ctx.currentTime < 120; ctx.currentTime += 0.25) graph.schedule(ctx.currentTime + 1.6);
+  assert.ok(RainSound.CICADA_GROUPS.length >= 3);
+  assert.equal(ctx.loops.size, RainSound.CICADA_GROUPS.length);
+  assert.equal(ctx.shots, 0);
+
+  const peeped = (frogs) => {
+    const pond = fakeContext();
+    const chorus = RainSound.buildGraph(pond, { frogs: assetsFor('frogs') }, { seed: 8, scene: { rain: 0, frogs } });
+    for (; pond.currentTime < 600; pond.currentTime += 0.25) chorus.schedule(pond.currentTime + 1.6);
+    assert.equal(pond.loops.size, 0);
+    return pond.shots / 600; // peeps and croaks per second
+  };
+  const [sparse, chorus] = [0.3, 1].map(peeped);
+  assert.ok(sparse > 0.3 && sparse < 2.2, `${sparse} per second at 0.3`);
+  assert.ok(chorus > 2 * sparse && chorus < 1.3 * RainSound.PEEPERS.length, `${chorus} per second at 1`);
+});
+
+test('thunder plays only once its assets are there, whatever the storm level, and adds no loop', () => {
+  const ctx = fakeContext();
+  const graph = RainSound.buildGraph(ctx, { rain: assetsFor('rain') }, { seed: 9, scene: { rain: 1, storm: 1 } });
+  assert.deepEqual(graph.missing(), ['storm']);
+  assert.equal(graph.thunder(0, 1), false);
+  graph.schedule(1.6);
+  const drops = ctx.shots;
+  const storm = assetsFor('storm');
+  assert.ok(storm.thunders.length >= 4);
+  for (const channels of storm.thunders) assert.equal(channels.length, 2);
+  graph.load('storm', storm);
+  assert.equal(ctx.loops.size, RainSound.LAYERS.length);
+  assert.equal(graph.thunder(3, 1), true);
+  assert.equal(ctx.shots, drops + 1);
+  assert.equal(graph.thunder(5, 0), true, 'no strength: nothing to play, but nothing missing either');
+  assert.equal(ctx.shots, drops + 1);
+  graph.setScene({ storm: 0 });
+  ctx.currentTime += 20;
+  graph.schedule(ctx.currentTime + 1.6);
+  assert.deepEqual(graph.awake(), ['rain']);
+  const before = ctx.shots;
+  assert.equal(graph.thunder(), true);
+  assert.equal(graph.thunder(ctx.currentTime + 2, 0.3), true);
+  assert.equal(graph.thunder(ctx.currentTime, 'loud'), true);
+  assert.equal(ctx.shots, before + 3);
+});
+
+test('thunder() does nothing while off, loads the thunder by itself when on, and stops with the sound', async () => {
+  const contexts = [];
+  globalThis.AudioContext = function AudioContext({ sampleRate }) {
+    contexts.push(fakeContext(sampleRate));
+    return contexts[contexts.length - 1];
+  };
+  let sound = null;
+  const settle = async (done) => {
+    for (let i = 0; i < 2000 && !done(); i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(done());
+  };
+  try {
+    sound = new RainSound({ seed: 5 });
+    sound.setScene({ rain: 0, cicadas: 1 }); // a scene with no one-shot sounds of its own
+    sound.thunder();
+    assert.equal(sound.context, null);
+    assert.equal(await sound.start(), true);
+    const [ctx] = contexts;
+    const cicadasOnly = RainSound.CICADA_GROUPS.length;
+    assert.equal(ctx.buffers, cicadasOnly, 'the thunder is not rendered until it is wanted');
+    assert.equal(ctx.shots, 0);
+
+    sound.thunder({ delay: 0.5, strength: 0.6 });
+    sound.thunder({ strength: 0 });
+    assert.equal(ctx.shots, 0, 'not there yet');
+    await settle(() => ctx.shots === 1);
+    assert.equal(ctx.buffers, cicadasOnly + 5);
+    sound.thunder();
+    assert.equal(ctx.shots, 2, 'now at once');
+
+    sound.setScene({ storm: 0 });
+    sound.thunder({ strength: 1 });
+    assert.equal(ctx.shots, 3, 'once loaded it needs no storm');
+    sound.stop();
+    sound.thunder();
+    assert.equal(ctx.shots, 3);
+  } finally {
+    if (sound) sound.stop();
     delete globalThis.AudioContext;
   }
 });

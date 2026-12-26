@@ -166,7 +166,9 @@ function createWeatherSession() {
   const ses = session.fromPartition('weather', { cache: false });
   ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   ses.setPermissionCheckHandler(() => false);
+  // As in lockDownSession: or every new session downloads a spelling dictionary.
   ses.setSpellCheckerEnabled(false);
+  if (!isMac) ses.setSpellCheckerLanguages([]);
   ses.webRequest.onBeforeRequest((details, callback) => {
     callback({ cancel: !WEATHER_URLS.some((pattern) => details.url.startsWith(pattern.slice(0, -1))) });
   });

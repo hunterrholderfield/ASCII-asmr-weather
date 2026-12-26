@@ -16,6 +16,14 @@
  *    brightness), repainted only when the light changes by a visible step. A steady frame is fillRect
  *    for the bands and a handful of whole-pixel drawImage copies: no text, no shadows, no per-frame
  *    allocation. Drawing calls are what costs without a GPU, far more than pixels.
+ *  - Fog is a stack of long thin banks of light glyphs, drawn once in white into a strip per glyph
+ *    size and tinted as a whole when the light changes. A frame copies each bank that shows, shifted
+ *    by its own slow drift. Fog also pulls the bands towards one pale (or murky) tone, fades the
+ *    clouds and takes the stars, sun and moon away.
+ *  - Lightning is sheet lightning, never a strobe: flash() lights a part of the cloud deck softly
+ *    for under a second. The lit glyphs are a tinted copy of that part of the cloud layers, made once
+ *    per flash; a frame of a flash is four more copies. How bright it gets is held to a small share
+ *    of the brightness of the whole picture.
  *
  * Classic script exposing globalThis.AsciiSky; also require()-able in Node (no DOM access at load).
  * Uses the themes and limits of rain.js, so load rain.js first.
@@ -46,6 +54,15 @@
   const GLYPHS_PER_FRAME = 320; // cloud glyphs drawn per frame while the clouds change
   const SUN_RADIUS = 68; // CSS px at the reference window
   const MOON_RADIUS = 60;
+  const WIND_GAIN = 4; // clouds and fog drift up to 1 + WIND_GAIN times as fast in a gale
+  const FLASH_SECONDS = 0.85; // one sheet of lightning, from the first light to dark again
+  const FLASH_REST = 0.4; // and the dark after it, before the next one may start
+  const FLASH_WIDTH = 0.36; // of the window, to where the light has faded out altogether
+  const FLASH_BUDGET = 0.09; // most that a flash may add to the mean brightness of the picture
+  const FLASH_LIFT = 0.09; // how far the sky behind the clouds goes towards the bright colour
+  const FLASH_GLOW = 1; // and the cloud glyphs
+  const CLOUD_INK = 0.08; // rough share of a cloud cell that its glyph covers
+  const BOLT_CELLS = 40;
 
   // The day sky stays deep and low in luminance so that bright glyphs still read as a terminal.
   // day: zenith, haze: horizon by day, dusk: horizon glow at twilight, ember: the low sun.
@@ -65,6 +82,19 @@
     { size: 12, speed: 4.6, alpha: 0.8, from: 0.22, bands: [[0.45, 0.12], [0.345, 0.13]] },
     { size: 15, speed: 8, alpha: 0.96, from: 0, bands: [[0.215, 0.19], [0.095, 0.16]] },
   ];
+  // Fog, far to near: size and speed as for the clouds. Each depth holds a few banks.
+  const FOG_DEPTHS = [{ size: 10, speed: 1.3 }, { size: 13, speed: 2.1 }, { size: 16, speed: 3.2 }];
+  // Banks, top to bottom: [middle as a share of the height, rows, depth, alpha, the fog it appears at].
+  // The lowest come first, so that mist is a few thin banks on the horizon; neighbours are of
+  // different depths and don't overlap. Below the horizon they stay faint: the splashes live there.
+  const FOG_BANKS = [
+    [0.355, 2, 0, 0.3, 0.74], [0.415, 3, 1, 0.5, 0.64], [0.475, 3, 0, 0.6, 0.54], [0.535, 4, 1, 0.7, 0.44],
+    [0.595, 4, 0, 0.8, 0.34], [0.65, 4, 2, 0.88, 0.22], [0.705, 5, 1, 0.95, 0.1], [0.762, 4, 2, 0.9, 0.02],
+    [0.82, 3, 0, 0.5, 0.16], [0.875, 3, 1, 0.3, 0.34], [0.93, 2, 2, 0.2, 0.5],
+  ];
+  const FOG_ALPHAS = [0.85, 0.64, 0.45]; // rows of the fog atlases
+  const FOG_GLYPHS = '.:-~='; // thin to thick: nothing round, so that fog reads as streaks
+  const BOLT_GLYPHS = '/\\|';
   // Density ramp, wispy edge to solid core. Round glyphs keep the clouds soft.
   const RAMP = [".`'", '.:-', ':~-', '~=+', '+*o', 'ooO', 'O00', '08&', '8@@'];
 
@@ -81,8 +111,8 @@
 
   // One character set for all the atlases: cells and sprites store atlas columns, not characters.
   const GLYPHS = [...new Set(
-    [...RAMP, ...SUN_RINGS, CORONA, MOON_LIT, MOON_MARE, MOON_EDGE, MOON_DARK, STAR_GLYPHS, BIRD_SMALL, ...BIRD_BIG, RAY_GLYPHS]
-      .join(''))].join('');
+    [...RAMP, ...SUN_RINGS, CORONA, MOON_LIT, MOON_MARE, MOON_EDGE, MOON_DARK, STAR_GLYPHS, BIRD_SMALL, ...BIRD_BIG, RAY_GLYPHS,
+      FOG_GLYPHS, BOLT_GLYPHS].join(''))].join('');
   const columns = (s) => Uint8Array.from(s, (c) => GLYPHS.indexOf(c));
   const RAMP_COLS = RAMP.map(columns);
   const RING_COLS = SUN_RINGS.map(columns), CORONA_COLS = columns(CORONA);
@@ -90,6 +120,7 @@
   const EDGE_COLS = columns(MOON_EDGE);
   const STAR_COLS = columns(STAR_GLYPHS), RAY_COLS = columns(RAY_GLYPHS);
   const BIRD_SMALL_COLS = columns(BIRD_SMALL), BIRD_BIG_COLS = BIRD_BIG.map(columns);
+  const FOG_COLS = columns(FOG_GLYPHS), BOLT_COLS = columns(BOLT_GLYPHS);
 
   const lerp = (a, b, t) => a + (b - a) * t;
   const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -122,6 +153,7 @@
   const blend = (a, b, t) => a.map((v, i) => lerp(v, b[i], t));
   const css = (c) => `rgb(${c.map(Math.round).join(',')})`;
   const hex = (c) => '#' + c.map((v) => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, '0')).join('');
+  const luma = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 
   // ---- pure helpers ----------------------------------------------------------------------------
 
@@ -181,6 +213,72 @@
   function backgroundFor(themeName, daylight) {
     const name = Object.hasOwn(THEMES, themeName) ? themeName : 'green';
     return hex(blend(rgb(THEMES[name].background), rgb(SKIES[name].day), unit(daylight, 0)));
+  }
+
+  // ---- fog, wind and lightning ----
+
+  // The one tone that fog pulls the sky towards: pale by day, murky at night.
+  function fogColor(themeName, light) {
+    const theme = THEMES[themeName], sky = SKIES[themeName];
+    const murk = blend(rgb(theme.mist), rgb(theme.tail), 0.16);
+    const pale = blend(blend(rgb(sky.haze), rgb(theme.body), 0.2), rgb(theme.head), 0.08);
+    return blend(murk, pale, clamp(light, 0, 1));
+  }
+  // How far the sky at a share of the height (0 top, 1 bottom) is pulled to that tone. Mist lies on
+  // the horizon; thick fog reaches the top of the window.
+  function fogBlend(fog, at) {
+    fog = clamp(fog, 0, 1);
+    return 0.86 * smooth(0, 1, fog) * smooth(lerp(0.62, -0.9, fog), HORIZON, at);
+  }
+  // What fog leaves of the sun or moon, of the stars, and of a cloud layer (0 far and low .. 2 near).
+  function fogVeil(fog) {
+    return 1 - 0.84 * smooth(0.2, 1, fog);
+  }
+  function fogStars(fog) {
+    return 1 - smooth(0.15, 0.75, fog);
+  }
+  function fogClouds(fog, depth) {
+    return 1 - (0.93 - 0.06 * depth) * smooth(0.25 + 0.1 * depth, 1, fog);
+  }
+  // How many times faster clouds and fog drift in wind 0..1.
+  function windFactor(wind) {
+    return 1 + WIND_GAIN * clamp(wind, 0, 1);
+  }
+  // Brightness of a sheet of lightning, 0..1, t seconds after it began: up in 80 ms, one gentle
+  // flicker (a dip of a quarter, never down to dark), then a slow fade.
+  function flashLevel(t) {
+    if (!(t > 0) || t >= FLASH_SECONDS) return 0;
+    if (t < 0.08) return smooth(0, 0.08, t);
+    if (t < 0.19) return lerp(1, 0.72, smooth(0.08, 0.19, t));
+    if (t < 0.3) return lerp(0.72, 0.86, smooth(0.19, 0.3, t));
+    const u = (t - 0.3) / (FLASH_SECONDS - 0.3);
+    return 0.86 * (1 - u) * (1 - u);
+  }
+
+  // A bank of fog on a cols x rows character grid, wrapping sideways: long streaks that are thickest
+  // along the middle rows. glyph: atlas column + 1 (0 = empty); level: row of the fog atlas.
+  function makeFogBank(cols, rows, random) {
+    const glyph = new Uint8Array(cols * rows), level = new Uint8Array(cols * rows);
+    const wide = Math.max(2, Math.round(cols / 64)), mid = Math.max(3, Math.round(cols / 21));
+    const fine = Math.max(4, Math.round(cols / 6));
+    const a = ringNoise(wide, random), b = ringNoise(mid, random), c = ringNoise(fine, random);
+    const lean = (random() - 0.5) * 5; // the streaks slant a little: columns per row
+    for (let r = 0; r < rows; r++) {
+      const v = ((r + 0.5) / rows) * 2 - 1;
+      const body = 1 - 0.7 * Math.abs(v) ** 1.5;
+      for (let col = 0; col < cols; col++) {
+        const t = (col + lean * r) / cols;
+        const n = 0.5 * sampleRing(a, t * wide) + 0.34 * sampleRing(b, t * mid + r * 0.37) +
+          0.16 * sampleRing(c, t * fine + r * 1.3);
+        const d = clamp((n - 0.33) / 0.3, 0, 1) * body;
+        const dice = random();
+        if (d < 0.07 || (d < 0.3 && dice < 0.4)) continue; // the ends of a streak are loose dots
+        const i = r * cols + col;
+        glyph[i] = FOG_COLS[d < 0.3 ? 0 : d < 0.5 ? (dice < 0.5 ? 0 : 1) : d < 0.74 ? 2 : d < 0.93 || dice < 0.3 ? 3 : 4] + 1;
+        level[i] = d > 0.6 ? 0 : d > 0.3 ? 1 : 2;
+      }
+    }
+    return { cols, rows, glyph, level };
   }
 
   // Share of a cloud band's columns that hold cloud, and how tall the clouds stand, for a cover 0..1.
@@ -352,6 +450,8 @@
       // Until the first setScene(): a clear night with a full moon.
       this._target = { daylight: 0, progress: 0.5, moonPhase: 0.5, cloud: 0, rain: 0, birds: 0 };
       this._scene = { ...this._target }; // eased towards the target
+      this._airTarget = { fog: 0, wind: 0 }; // what is in the air: set and eased like the rest of the scene
+      this._air = { ...this._airTarget };
       this._isDay = false;
       this._shownDay = false; // which body is on screen; it swaps while faded out
       this._bodyFade = 1;
@@ -370,6 +470,7 @@
 
       this._bands = new Array(BANDS).fill('');
       this._bandKey = -1;
+      this._bandLuma = 1; // mean brightness of the bands, 0..255
       this._rowStyle = new Array(LIGHT_ROWS).fill('');
       this._rowAlpha = new Float32Array(LIGHT_ROWS);
       const atlas = () => ({ canvas: null, key: -1, sw: 0, sh: 0, ox: 0, oy: 0 });
@@ -407,6 +508,25 @@
         active: false, big: false, x: 0, y: 0, vx: 0, beat: 0, rate: 0, bob: 0,
       }));
       this._flockIn = 3 + this._random() * 5;
+      // Fog takes its shapes and places from the seed, so that it leaves the other random things alone.
+      const fogRandom = seeded(this._seed + 2);
+      this._fog = FOG_DEPTHS.map((spec, i) => ({
+        spec, seed: this._seed + 3 + i, atlas: atlas(), master: null, canvas: null, ctx: null,
+        stamp: -1, // of the white strip
+        baked: '', // the tint and the fog that the strip on show was made for
+        cwPx: 1, chPx: 1, cols: 1, rows: 0, period: 1,
+      }));
+      this._banks = FOG_BANKS.map(([at, rows, depth, alpha, from]) => ({
+        at, rows, depth: this._fog[depth], alpha, from, row: 0, y: 0, shown: false,
+        offset: fogRandom(), pace: 0.7 + 0.6 * fogRandom(),
+      }));
+      this._fogInk = '';
+      this._fogKey = -1;
+      this._flash = {
+        t: Infinity, strength: 0, at: 0.5, ready: false, stamp: -1, x: 0, y: 0, lift: 0, glow: 0,
+        shift: new Int32Array(CLOUD_LAYERS.length), mask: null, maskStamp: -1, cover: 0, clouds: null, ctx: null,
+        bolt: new Int16Array(BOLT_CELLS * 3), boltCount: 0,
+      };
 
       this._raf = 0;
       this._running = false;
@@ -469,15 +589,19 @@
       this.resize();
     }
 
+    // { daylight, isDay, progress, moonPhase, cloud, rain, birds, fog, wind }: all but isDay are 0..1.
     // Missing or unusable fields keep their value. The first scene applies at once, later ones ease in.
     setScene(scene) {
       const next = scene || {};
       const t = this._target;
       for (const key of Object.keys(t)) t[key] = unit(next[key], t[key]);
+      const air = this._airTarget;
+      for (const key of Object.keys(air)) air[key] = unit(next[key], air[key]);
       if (next.isDay !== undefined && next.isDay !== null) this._isDay = !!next.isDay;
       if (this._sceneSet) return;
       this._sceneSet = true;
       Object.assign(this._scene, t);
+      Object.assign(this._air, air);
       this._shownDay = this._isDay;
       this._bodyFade = 1;
       this._heavens.age = Infinity;
@@ -493,7 +617,24 @@
 
     setReducedMotion(on) {
       this._reduced = !!on;
-      if (this._reduced) for (const b of this._birds) b.active = false;
+      if (!this._reduced) return;
+      for (const b of this._birds) b.active = false;
+      this._flash.t = Infinity;
+    }
+
+    // Sheet lightning: a part of the cloud deck, somewhere new each time, lights up softly and dies
+    // away in under a second. strength 0..1. Never a strobe: one at a time (a call during a flash or
+    // right after it is ignored), and nothing at all with reduced motion. Returns whether one began.
+    flash(strength = 1) {
+      const f = this._flash;
+      const power = unit(strength, 1);
+      if (this._reduced || !this.width || power <= 0 || f.t < FLASH_SECONDS + FLASH_REST) return false;
+      f.t = 0;
+      f.strength = power;
+      f.at = 0.14 + 0.72 * this._random();
+      f.ready = false;
+      f.stamp = this._stamp;
+      return true;
     }
 
     resize() {
@@ -567,7 +708,7 @@
         layer.period = cols * layer.cw;
         layer.grid = makeCloudLayer(cols, rows, bands.map(([base, height], i) => ({
           base: (base * this.height - layer.top) / layer.ch, height: (height * this.height) / layer.ch,
-          fringe: layer === this._clouds[0] && i === 0, // the lowest cloud of all thins out towards the haze
+          fringe: i === 0, // the lowest cloud of a layer thins out: towards the haze, or the smaller glyphs below
         })), seeded(layer.seed));
         layer.canvas = this._canvas(layer.canvas, cols * layer.cwPx, rows * layer.chPx);
         layer.ctx = layer.canvas.getContext('2d');
@@ -576,6 +717,75 @@
         layer.stride = Math.max(1, Math.round(cols * 0.618));
         while (gcd(layer.stride, cols) > 1) layer.stride++; // so that every column gets its turn
       }
+      // Fog: the banks of a depth share a strip, one under the other. Strips are painted when there
+      // is fog to show (see _drawFog).
+      for (const depth of this._fog) {
+        depth.cwPx = Math.max(2, Math.round(depth.spec.size * this._scale * 0.6 * ratio));
+        depth.chPx = Math.max(2, Math.round(depth.spec.size * this._scale * 1.02 * ratio));
+        depth.cols = Math.ceil((this.width * ratio) / depth.cwPx) + 1;
+        depth.period = (depth.cols * depth.cwPx) / ratio;
+        depth.rows = 0;
+      }
+      for (const bank of this._banks) {
+        const depth = bank.depth;
+        bank.row = depth.rows;
+        depth.rows += bank.rows;
+        bank.y = Math.round(bank.at * this.height * ratio - (bank.rows * depth.chPx) / 2);
+      }
+    }
+
+    // Draws the banks of one depth of fog into its strip, in white. The strip that is shown is made
+    // from it by _bakeFog().
+    _paintFog(depth) {
+      for (let row = 0; row < FOG_ALPHAS.length; row++) {
+        this._rowStyle[row] = '#fff';
+        this._rowAlpha[row] = FOG_ALPHAS[row];
+      }
+      this._paint(depth.atlas, this._stamp, depth.spec.size * this._scale, FOG_ALPHAS.length, 400);
+      const { cols, cwPx, chPx } = depth;
+      depth.master = this._canvas(depth.master, cols * cwPx, depth.rows * chPx);
+      depth.canvas = this._canvas(depth.canvas, cols * cwPx, depth.rows * chPx);
+      depth.ctx = depth.canvas.getContext('2d');
+      const g = depth.master.getContext('2d');
+      const { sw, sh, canvas } = depth.atlas;
+      const w = Math.min(sw, cwPx), h = Math.min(sh, chPx);
+      const mx = (sw - w) >> 1, my = (sh - h) >> 1, ox = (cwPx - w) >> 1, oy = (chPx - h) >> 1;
+      const random = seeded(depth.seed);
+      for (const bank of this._banks) {
+        if (bank.depth !== depth) continue;
+        const { glyph, level } = makeFogBank(cols, bank.rows, random);
+        for (let i = 0; i < glyph.length; i++) {
+          if (!glyph[i]) continue;
+          g.drawImage(canvas, (glyph[i] - 1) * sw + mx, level[i] * sh + my, w, h,
+            (i % cols) * cwPx + ox, (bank.row + ((i / cols) | 0)) * chPx + oy, w, h);
+        }
+      }
+      depth.stamp = this._stamp;
+      depth.baked = '';
+    }
+
+    // Makes the strip that is shown: each bank as thick as the fog makes it, all in the fog's tint.
+    // A copy with its own alpha costs twice a plain one without a GPU, so the alpha is put into the
+    // strip here, when the fog or the light has changed by a step, and a frame copies it as it is.
+    _bakeFog(depth, fog, key) {
+      const g = depth.ctx, w = depth.canvas.width;
+      depth.baked = key;
+      g.globalCompositeOperation = 'source-over';
+      g.clearRect(0, 0, w, depth.canvas.height);
+      for (const bank of this._banks) {
+        if (bank.depth !== depth) continue;
+        const alpha = bank.alpha * smooth(bank.from, bank.from + 0.4, fog);
+        bank.shown = alpha >= 0.02;
+        if (!bank.shown) continue;
+        const sy = bank.row * depth.chPx, h = bank.rows * depth.chPx;
+        g.globalAlpha = alpha;
+        g.drawImage(depth.master, 0, sy, w, h, 0, sy, w, h);
+      }
+      g.globalAlpha = 1;
+      g.globalCompositeOperation = 'source-in';
+      g.fillStyle = this._fogInk;
+      g.fillRect(0, 0, w, depth.canvas.height);
+      g.globalCompositeOperation = 'source-over';
     }
 
     // Paints the rows of an atlas from _rowStyle/_rowAlpha. The canvas is reused: no garbage piles up
@@ -602,16 +812,24 @@
 
     // Brings bands and atlases up to date with the light. Everything is keyed by quantised values,
     // so a steady scene repaints nothing and a changing one repaints a few times a second at most.
-    _tone(light, twilight, heavy, low) {
+    _tone(light, twilight, heavy, low, fog) {
       const theme = THEMES[this._theme], sky = SKIES[this._theme];
       const stamp = this._stamp * 1e6;
 
-      const bandKey = stamp + Math.round(light * 96) * 100 + Math.round(twilight * 48);
+      const fog48 = Math.round(fog * 48);
+      const bandKey = stamp + fog48 * 1e4 + Math.round(light * 96) * 100 + Math.round(twilight * 48);
       if (bandKey !== this._bandKey) {
         this._bandKey = bandKey;
+        const tone = fogColor(this._theme, light);
+        let sum = 0;
         for (let i = 0; i < BANDS; i++) {
-          this._bands[i] = css(skyColor(this._theme, light, twilight, (i + 0.5) / BANDS));
+          const at = (i + 0.5) / BANDS;
+          let c = skyColor(this._theme, light, twilight, at);
+          if (fog48) c = blend(c, tone, fogBlend(fog48 / 48, at));
+          this._bands[i] = css(c);
+          sum += luma(c);
         }
+        this._bandLuma = sum / BANDS;
       }
 
       const head = rgb(theme.head), body = rgb(theme.body), tail = rgb(theme.tail);
@@ -640,8 +858,14 @@
         this._heavens.age = Infinity;
       }
 
-      const lit24 = Math.round(light * 24), heavy8 = Math.round(heavy * 8);
-      const cloudKey = stamp + lit24 * 100 + heavy8;
+      const lit24 = Math.round(light * 24), heavy8 = Math.round(heavy * 8), fog8 = Math.round(fog * 8);
+      if (fog48 && this._fogKey !== stamp + lit24) {
+        this._fogKey = stamp + lit24;
+        // Fog glyphs are a lighter shade of the fog itself.
+        const l = lit24 / 24;
+        this._fogInk = css(blend(fogColor(this._theme, l), blend(body, head, 0.3 + 0.4 * l), 0.36 + 0.1 * l));
+      }
+      const cloudKey = stamp + fog8 * 1e4 + lit24 * 100 + heavy8;
       if (this._cloudKey !== cloudKey) {
         this._cloudKey = cloudKey;
         const back = rgb(theme.background);
@@ -651,12 +875,14 @@
         const dark = blend(blend(back, tail, 0.5), blend(tail, body, 0.42), l);
         lit = blend(lit, dark, 0.6 * hv);
         const strength = lerp(0.62, 1, l) * (1 - 0.3 * hv);
-        for (const layer of this._clouds) {
+        for (let i = 0; i < this._clouds.length; i++) {
+          const layer = this._clouds[i];
           const { size, alpha } = layer.spec;
+          const faint = fog8 ? fogClouds(fog8 / 8, i) : 1; // fog fades the clouds, the low ones first
           for (let row = 0; row < SHADES; row++) {
             const t = row / (SHADES - 1);
             this._rowStyle[row] = css(blend(lit, dark, t));
-            this._rowAlpha[row] = alpha * strength * (1 - 0.3 * t);
+            this._rowAlpha[row] = alpha * strength * faint * (1 - 0.3 * t);
           }
           this._paint(layer.atlas, cloudKey, size * this._scale, SHADES, size >= 15 ? 500 : 400);
           layer.stale = true;
@@ -725,6 +951,9 @@
       s.cloud = glide(s.cloud, t.cloud, ease);
       s.rain = glide(s.rain, t.rain, ease);
       s.birds = glide(s.birds, t.birds, ease);
+      const air = this._air;
+      air.fog = glide(air.fog, this._airTarget.fog, ease);
+      air.wind = glide(air.wind, this._airTarget.wind, ease);
       // The phase is a circle: go the short way round.
       const turn = ((t.moonPhase - s.moonPhase + 1.5) % 1) - 0.5;
       s.moonPhase = Math.abs(turn) < SETTLED ? t.moonPhase : (s.moonPhase + turn * ease + 1) % 1;
@@ -742,19 +971,24 @@
         s.progress = glide(s.progress, t.progress, ease);
       }
 
-      const drift = this._reduced ? 0.08 : 1;
+      const drift = (this._reduced ? 0.08 : 1) * windFactor(air.wind) * this._scale * dt;
       if (!this._reduced) this._time += dt;
       this._heavens.age += dt;
       for (const layer of this._clouds) {
         // offset is a share of the layer's width
-        layer.offset = (layer.offset + (layer.spec.speed * this._scale * drift * dt) / layer.period) % 1;
+        layer.offset = (layer.offset + (layer.spec.speed * drift) / layer.period) % 1;
+      }
+      for (const bank of this._banks) {
+        bank.offset = (bank.offset + (bank.depth.spec.speed * bank.pace * drift) / bank.depth.period) % 1;
       }
 
       if (this._reduced) return;
+      if (this._flash.t < FLASH_SECONDS + FLASH_REST) this._flash.t += dt;
       if (t.birds > 0.02) {
         this._flockIn -= dt;
         if (this._flockIn <= 0) {
-          this._flockIn = lerp(42, 11, t.birds) * (0.6 + 0.8 * this._random());
+          // Birds sit out the wind: flocks are rarer and smaller.
+          this._flockIn = lerp(42, 11, t.birds) * (0.6 + 0.8 * this._random()) * (1 + 3 * air.wind);
           this._spawnFlock();
         }
       }
@@ -774,7 +1008,7 @@
       const rnd = this._random;
       const k = this._scale;
       const dir = rnd() < 0.5 ? 1 : -1;
-      const count = 2 + ((rnd() * 5) | 0);
+      const count = Math.max(1, Math.round((2 + ((rnd() * 5) | 0)) * (1 - 0.6 * this._air.wind)));
       const big = rnd() < 0.55;
       const speed = (big ? 46 : 34) * k * (0.85 + rnd() * 0.3);
       const y = this.height * (0.13 + rnd() * 0.3);
@@ -817,10 +1051,11 @@
       if (!this.width) return;
       const ctx = this.ctx, s = this._scene, t = this._target;
       const bw = this.canvas.width, bh = this.canvas.height;
+      const fog = this._air.fog;
       const light = skyLight(s.daylight, s.cloud, s.rain);
       const heavy = Math.max(s.rain, 0.7 * smooth(0.55, 1, s.cloud));
       const low = lowness(s.progress);
-      this._tone(light, twilightFor(s.daylight, s.cloud), heavy, this._shownDay ? low : 0);
+      this._tone(light, twilightFor(s.daylight, s.cloud), heavy, this._shownDay ? low : 0, fog);
 
       ctx.globalAlpha = 1;
       for (let i = 0; i < BANDS; i++) {
@@ -854,10 +1089,11 @@
       // Cloud and rain take the sun or moon away as a whole, on top of what each cloud hides.
       const night = clamp(1 - s.daylight * 2.4, 0, 1);
       const veil = this._bodyFade * (1 - 0.86 * smooth(0.62, 1, s.cloud)) * (1 - 0.8 * s.rain) *
-        (this._shownDay ? 1 : 0.35 + 0.65 * night);
-      const starlight = night * night * (1 - 0.6 * s.rain) * (1 - smooth(0.55, 0.95, s.cloud));
+        (this._shownDay ? 1 : 0.35 + 0.65 * night) * fogVeil(fog);
+      const starlight = night * night * (1 - 0.6 * s.rain) * (1 - smooth(0.55, 0.95, s.cloud)) * fogStars(fog);
       const sky = this._heavens;
-      const busy = this._bodyFade < 1 || s.daylight !== t.daylight || s.cloud !== t.cloud || s.rain !== t.rain;
+      const busy = this._bodyFade < 1 || s.daylight !== t.daylight || s.cloud !== t.cloud || s.rain !== t.rain ||
+        fog !== this._airTarget.fog;
       if (sky.age >= (busy ? 0.04 : 0.2)) this._renderHeavens(starlight, veil, low);
       if (sky.stars) {
         ctx.drawImage(sky.canvas, 0, 0);
@@ -867,11 +1103,172 @@
         if (w > 0 && h > 0) ctx.drawImage(sky.canvas, x, y, w, h, x, y, w, h);
       }
 
+      const f = this._flash;
+      let flash = 0;
+      if (f.t < FLASH_SECONDS) {
+        if (f.stamp !== this._stamp) f.t = Infinity; // resized or recoloured in mid-flash: let it go
+        else if (!f.ready) this._prepareFlash();
+        flash = flashLevel(f.t);
+      }
+      if (flash > 0) { // the sky behind the clouds lifts a little
+        ctx.globalAlpha = f.lift * flash;
+        ctx.drawImage(f.mask, f.x, f.y);
+      }
       for (let l = 0; l < this._clouds.length; l++) {
         if (l === 2) this._drawBirds();
         this._drawClouds(this._clouds[l]);
       }
+      if (flash > 0) this._drawFlash(flash, fog);
+      if (fog > 0.01) this._drawFog(fog);
       ctx.globalAlpha = 1;
+    }
+
+    // Sets up a flash: where it is, how strong it may be, and a bright copy of the clouds there.
+    _prepareFlash() {
+      const f = this._flash, s = this._scene, ratio = this._ratio;
+      const bw = this.canvas.width, bh = this.canvas.height;
+      const theme = THEMES[this._theme];
+      const bright = blend(rgb(theme.body), rgb(theme.head), 0.7);
+      const w = Math.round(bw * FLASH_WIDTH);
+      let h = 1;
+      for (const layer of this._clouds) h = Math.max(h, Math.round(layer.top * ratio) + layer.canvas.height);
+      if (f.maskStamp !== this._stamp) {
+        // The shape of the light: brightest in the middle, fading out to nothing all round. It is
+        // the product of a bump across and a bump down, so it can be made of thin stripes: columns
+        // first, then rows that take away from them. It is in the bright colour, so that it serves
+        // both as the light on the sky and as the stencil for the lit clouds.
+        f.maskStamp = this._stamp;
+        f.mask = this._canvas(f.mask, w, h);
+        f.clouds = this._canvas(f.clouds, w, h);
+        f.ctx = f.clouds.getContext('2d');
+        const g = f.mask.getContext('2d');
+        const bump = (at) => (1 - at * at) ** 2; // at: -1..1
+        g.fillStyle = css(bright);
+        for (let x = 0; x < w; x += 2) {
+          g.globalAlpha = bump(((x + 1) / w) * 2 - 1);
+          g.fillRect(x, 0, 2, h);
+        }
+        g.globalCompositeOperation = 'destination-out';
+        for (let y = 0; y < h; y += 2) {
+          g.globalAlpha = 1 - bump(((y + 1) / h) * 2 - 1);
+          g.fillRect(0, y, w, 2);
+        }
+        g.globalCompositeOperation = 'source-over';
+        f.cover = ((8 / 15) ** 2 * w * h) / (bw * bh); // of the window, as if lit in full
+      }
+      f.ready = true;
+      f.x = Math.round(f.at * bw - w / 2);
+
+      const g = f.ctx;
+      g.globalCompositeOperation = 'source-over';
+      g.globalAlpha = 1;
+      g.clearRect(0, 0, w, h);
+      let filled = 0, cells = 0;
+      for (let i = 0; i < this._clouds.length; i++) {
+        const layer = this._clouds[i], period = layer.canvas.width;
+        const shift = Math.round(layer.offset * period) % period;
+        const top = Math.round(layer.top * ratio), lh = layer.canvas.height;
+        const from = (((f.x - shift) % period) + period) % period;
+        const fits = Math.min(w, period - from);
+        f.shift[i] = shift;
+        g.drawImage(layer.canvas, from, 0, fits, lh, 0, top, fits, lh);
+        if (fits < w) g.drawImage(layer.canvas, 0, 0, w - fits, lh, fits, top, w - fits, lh);
+        filled += layer.grid.filled * layer.cwPx * layer.chPx;
+        cells += layer.grid.cols * layer.cwPx * h;
+      }
+      g.globalCompositeOperation = 'source-in';
+      g.fillStyle = css(bright);
+      g.fillRect(0, 0, w, h);
+      g.globalCompositeOperation = 'destination-in';
+      g.drawImage(f.mask, 0, 0);
+      g.globalCompositeOperation = 'source-over';
+
+      // With little cloud there is nothing to light up: the glow sits low and faint on the horizon.
+      const deck = smooth(0.25, 0.7, s.cloud);
+      f.y = Math.round(lerp(HORIZON * bh - h / 2, 0, deck));
+      // What the flash would add to the mean brightness of the window, against what is there now.
+      // It is turned down until it fits the budget, so a flash in a dark sky is as gentle as by day.
+      const peak = luma(bright), base = Math.max(1, this._bandLuma);
+      const lift = FLASH_LIFT * lerp(0.5, 1, deck);
+      const adds = f.cover * (lift * Math.max(0, peak - base) + (filled / cells) * CLOUD_INK * FLASH_GLOW * peak);
+      const gain = Math.min(1, (FLASH_BUDGET * base) / adds) * f.strength;
+      f.lift = lift * gain;
+      f.glow = FLASH_GLOW * gain;
+
+      // A strong flash under a full deck may show a thin bolt between the cloud base and the horizon.
+      f.boltCount = 0;
+      if (f.strength <= 0.7 || s.cloud < 0.8) return;
+      const rnd = this._random;
+      const cw = this._cw, ch = this._ch;
+      let pen = Math.round((f.at * this.width + (rnd() - 0.5) * 0.08 * this.width) / cw); // a cell edge
+      let last = 0;
+      for (let y = this.height * 0.47; y < this.height * (HORIZON - 0.012) && f.boltCount < BOLT_CELLS; y += ch) {
+        const dice = rnd();
+        const kind = dice < 0.4 ? 0 : dice < 0.8 ? 1 : 2; // '/', '\', '|'
+        const cell = kind === 0 ? pen - 1 : kind === 1 ? pen : pen - (last === 1 ? 1 : 0);
+        if (kind === 0) pen--;
+        else if (kind === 1) pen++;
+        if (kind < 2) last = kind;
+        const i = f.boltCount++ * 3;
+        f.bolt[i] = Math.round((cell + 0.5) * cw * ratio);
+        f.bolt[i + 1] = Math.round(y * ratio);
+        f.bolt[i + 2] = BOLT_COLS[kind];
+      }
+    }
+
+    // The lit cloud glyphs, moving with their layers, and the bolt while it lasts.
+    _drawFlash(level, fog) {
+      const ctx = this.ctx, f = this._flash, ratio = this._ratio;
+      const w = f.clouds.width;
+      for (let i = 0; i < this._clouds.length; i++) {
+        const layer = this._clouds[i], period = layer.canvas.width;
+        let moved = (Math.round(layer.offset * period) % period) - f.shift[i];
+        if (moved < 0) moved += period;
+        const top = Math.round(layer.top * ratio), h = layer.canvas.height;
+        ctx.globalAlpha = f.glow * level;
+        ctx.drawImage(f.clouds, 0, top, w, h, f.x + moved, top, w, h);
+      }
+      const shown = 1 - smooth(0.1, 0.22, f.t);
+      if (!f.boltCount || shown <= 0) return;
+      const { sw, sh, ox, oy, canvas } = this._light;
+      ctx.globalAlpha = 0.5 * shown * f.glow * fogVeil(fog);
+      for (let i = 0; i < f.boltCount * 3; i += 3) {
+        ctx.drawImage(canvas, f.bolt[i + 2] * sw, 3 * sh, sw, sh, f.bolt[i] - ox, f.bolt[i + 1] - oy, sw, sh);
+      }
+    }
+
+    // Copies the banks of fog that show to the screen, each shifted by its own drift and wrapped round.
+    _drawFog(fog) {
+      const ctx = this.ctx, bw = this.canvas.width;
+      // Strips that are out of date are made again first, one per frame.
+      const step = Math.round(fog * 32) / 32;
+      const key = this._fogInk + step;
+      let spare = true;
+      for (const depth of this._fog) {
+        if (depth.baked === key && depth.stamp === this._stamp) continue;
+        // (All at once after a resize or a change of theme, though: fog that is there must not blink.)
+        const blank = depth.stamp !== this._stamp;
+        if (!spare && !(blank && depth.master)) continue;
+        spare = false;
+        if (blank) this._paintFog(depth);
+        this._bakeFog(depth, step, key);
+      }
+      ctx.globalAlpha = 1;
+      for (const bank of this._banks) {
+        const depth = bank.depth;
+        if (!bank.shown || depth.stamp !== this._stamp) continue;
+        const period = depth.canvas.width;
+        const shift = Math.round(bank.offset * period) % period;
+        const sy = bank.row * depth.chPx, h = bank.rows * depth.chPx;
+        if (shift < bw) {
+          const w = Math.min(period, bw) - shift;
+          ctx.drawImage(depth.canvas, 0, sy, w, h, shift, bank.y, w, h);
+        }
+        if (shift > 0) {
+          const w = Math.min(shift, bw);
+          ctx.drawImage(depth.canvas, period - shift, sy, w, h, 0, bank.y, w, h);
+        }
+      }
     }
 
     // Stars and the sun or moon change slowly, so they are drawn into their own canvas a few times a
@@ -1061,6 +1458,8 @@
     CLOUD_LAYERS, RAMP, GLYPHS, HORIZON, ZENITH, STARS, MAX_BIRDS, EASE_SECONDS, GLYPHS_PER_FRAME,
     bodyX, bodyY, lowness, moonLit, moonDepth, moonLight, skyLight, twilightFor, skyColor,
     columnShare, heightFor, sampleRing, makeCloudLayer, fillClouds, makeDisc,
+    FOG_DEPTHS, FOG_BANKS, FOG_GLYPHS, FLASH_SECONDS, FLASH_REST, FLASH_BUDGET,
+    fogColor, fogBlend, fogVeil, fogStars, fogClouds, windFactor, flashLevel, makeFogBank,
   };
 
   root.AsciiSky = AsciiSky;

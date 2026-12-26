@@ -9,6 +9,7 @@
 </head>
 <body>
 <canvas id="sky" aria-hidden="true"></canvas>
+<canvas id="drift" aria-hidden="true"></canvas>
 <canvas id="rain" role="img" aria-label="The sky, drawn with characters"></canvas>
 
 <div id="status">
@@ -23,6 +24,7 @@
   <label title="Rain (Left / Right)"><span>Rain</span>
     <input id="intensity" type="range" min="0" max="100" step="5"></label>
   <button id="mode" type="button" title="Follow the live weather, or pick a scene (W)">Live weather</button>
+  <button id="season" type="button" title="Season: by the date where you are, or your pick (S)">Season</button>
   <button id="place" type="button" title="Choose your city (L)">City</button>
   <button id="theme" type="button" title="Change color (C)">Green</button>
   <button id="fullscreen" type="button" title="Fullscreen (F)">Fullscreen</button>
@@ -51,6 +53,7 @@
 
 <script src="rain.js"></script>
 <script src="sky.js"></script>
+<script src="drift.js"></script>
 <script src="sun.js"></script>
 <script src="scene.js"></script>
 <script src="sound.js"></script>

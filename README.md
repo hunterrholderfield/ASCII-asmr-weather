@@ -6,10 +6,25 @@ The weather outside, drawn in falling and drifting text, with the sound that goe
 
 | When it is | You see | You hear |
 | --- | --- | --- |
-| Raining | Rain made of falling characters under a heavy sky | Soft rain |
-| Cloudy | Drifting clouds | A slow breeze in the leaves |
+| Raining or drizzling | Rain made of falling characters under a heavy sky, lighter or harder as it is outside | Soft rain |
+| Thundering | The same, with sheet lightning glowing softly inside the clouds | Rain and distant, rolling thunder |
+| Snowing | Slow flakes at several depths, driven sideways when it blows | A muffled hush, and now and then snow sliding off a branch |
+| Foggy | Low banks of mist that veil the sun or moon | Still air and water dripping from the leaves |
+| Cloudy | Drifting clouds, faster in a wind | A slow breeze in the leaves |
+| Windy | Clouds, snow and leaves hurrying across | Long gusts |
 | Sunny | A sun that crosses the sky with the hours, a few clouds, birds | Birds chirping |
 | Night | A dark sky, stars and the moon in its current phase | Crickets, and now and then a distant owl |
+
+The season is taken from the date and from which side of the equator you are on, and it changes what lives in the scene:
+
+| Season | You see | You hear |
+| --- | --- | --- |
+| Spring | Blossom drifting past | The most birds; frogs at night |
+| Summer | Fireflies at night | Cicadas on sunny days; crickets at night |
+| Fall | Leaves swinging down, more of them in a wind | Dry leaves in the breeze; fewer birds and crickets |
+| Winter | Bare, clear air | A few birds; at night only the wind |
+
+Lightning never flashes the whole window and is left out when your system asks for reduced motion.
 
 ASCII Rain runs on Windows, macOS and Linux. There are no accounts, no telemetry and no updates in the background.
 
@@ -19,9 +34,9 @@ When it opens, and every 15 minutes after that, the app looks up the current wea
 
 A time zone is wide. For the weather where you actually are, choose **City** (or press L) and search for your town. What you type is sent to Open-Meteo's search once, and from then on the app asks for the weather at that town instead. The choice is saved on your computer; **Use my time zone** undoes it.
 
-The position of the sun and the phase of the moon are worked out on your computer from the date. Snow and fog have no scene of their own yet and are shown as cloud.
+The position of the sun, the phase of the moon and the season are worked out on your computer from the date. Near the equator, where there are no four seasons, the app shows summer.
 
-Without a connection the app still works: it shows and plays rain, as it always did, and looks again every two minutes. You can also pick a scene yourself with the weather button (or W): Live weather, Rain, Clouds, Sun or Night.
+Without a connection the app still works: it shows and plays rain, as it always did, and looks again every two minutes. You can also pick a scene yourself with the weather button (or W): Live weather, Sun, Clouds, Rain, Storm, Snow, Fog or Night. The season button (or S) does the same for the season.
 
 Those two requests to Open-Meteo are the only ones the app makes. The window itself has no access to the network.
 
@@ -85,6 +100,7 @@ sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox
 | Up / Down | Volume |
 | Left / Right | Rain intensity |
 | W | Live weather, or a scene of your choice |
+| S | Season: by the date, or one of your choice |
 | L | Choose your city |
 | C | Change color |
 | F (or F11 on Windows and Linux) | Fullscreen |
@@ -122,7 +138,7 @@ There are no recordings. Everything is computed on your computer with the Web Au
 - **Patter** is made of hundreds of tiny, quickly fading taps per second. A denser layer joins as you raise the intensity.
 - **Near drops** and soft drips are placed at random moments while the app runs.
 
-The other scenes are made the same way: eight birds of six kinds that each sing a few phrases and rest, a field of crickets that are never quite in step, and a breeze whose gusts move its level and brightness together.
+The other scenes are made the same way: eight birds of six kinds that each sing a few phrases and rest, a field of crickets that are never quite in step, a breeze whose gusts move its level and brightness together, thunder that swells in slowly and never cracks, spring peepers, cicadas, and the near-silence of falling snow.
 
 The noise and patter are loops that keep crossfading to random places, so you should not hear them repeat. Everything then passes through a small, dark room effect, a gentle lowpass filter and a limiter that keeps it soft. The code is in `src/renderer/sound.js`.
 

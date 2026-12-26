@@ -16,7 +16,7 @@ const PLACES = require('./places.json');
 
 const API = 'https://api.open-meteo.com/v1/forecast';
 const GEOCODING = 'https://geocoding-api.open-meteo.com/v1/search';
-const FIELDS = 'weather_code,cloud_cover,precipitation,rain,showers,snowfall,is_day,temperature_2m';
+const FIELDS = 'weather_code,cloud_cover,precipitation,rain,showers,snowfall,is_day,temperature_2m,wind_speed_10m,wind_gusts_10m';
 const MAX_BODY = 64 * 1024; // a real answer is well under 1 kB
 const MAX_SEARCH_BODY = 1024 * 1024; // a city comes with all of its postcodes
 
@@ -57,12 +57,24 @@ const RAIN = {
   80: [0.45, 0.6], 81: [0.65, 2], 82: [0.9, 4],     // rain showers
   95: [0.9, 4, true], 96: [0.9, 4, true], 99: [0.9, 4, true], // thunderstorm
 };
-const SNOW = new Set([71, 73, 75, 77, 85, 86]);
+// Codes that mean snow, and how hard it falls (0..1).
+const SNOW = { 71: 0.3, 73: 0.6, 75: 0.9, 77: 0.3, 85: 0.45, 86: 0.85 };
+// What kind of rain a code is, for the words on screen.
+const DETAIL = {
+  51: 'drizzle', 53: 'drizzle', 55: 'drizzle', 56: 'freezing drizzle', 57: 'freezing drizzle',
+  66: 'freezing rain', 67: 'freezing rain', 80: 'showers', 81: 'showers', 82: 'showers',
+  96: 'hail', 99: 'hail', 85: 'showers', 86: 'showers', 77: 'grains', 48: 'rime',
+};
+// km/h: a breeze below CALM is not shown; from GALE on it is as windy as the picture gets.
+const CALM = 14;
+const GALE = 50;
 
 // Open-Meteo "current" object -> what the app should show.
 //   kind: 'clear' | 'partly' | 'cloudy' | 'rain'
 //   cloud: 0..1 sky cover to draw; rain: 0..1 intensity (0 when not raining)
-//   snow, fog, thunder: informational, there is no scene for them yet
+//   snow, fog, thunder: it is snowing / foggy / thundering
+//   snowfall: 0..1 how hard it snows; wind: 0..1 how hard it blows
+//   detail: '' or a finer word for the code ('drizzle', 'showers', 'freezing rain', 'hail'...)
 function classify(current) {
   const c = current !== null && typeof current === 'object' ? current : {};
   const raw = c.weather_code;
@@ -72,8 +84,12 @@ function classify(current) {
   const wet = number(c.precipitation, 0, 100) || 0; // mm
   // Rounded so that 0.65 + 0.05 is 0.7 and not 0.7000000000000001.
   const unit = (n) => Math.round(clamp(n, 0, 1) * 1000) / 1000;
+  // Gusts count for a little over half: a gusty day feels windier than its average.
+  const blowing = Math.max(number(c.wind_speed_10m, 0, 400) || 0, 0.6 * (number(c.wind_gusts_10m, 0, 400) || 0));
+  const wind = unit((blowing - CALM) / (GALE - CALM));
   const out = (kind, cloudiness, { rain = 0, ...flags } = {}) =>
-    ({ kind, cloud: unit(cloudiness), rain: unit(rain), snow: false, fog: false, thunder: false, ...flags });
+    ({ kind, cloud: unit(cloudiness), rain: unit(rain), snow: false, fog: false, thunder: false,
+      snowfall: 0, wind, detail: code !== null && Object.hasOwn(DETAIL, code) ? DETAIL[code] : '', ...flags });
 
   if (code === 0 || code === 1) return out('clear', Math.min(0.25, cloud ?? (code === 1 ? 0.15 : 0)));
   if (code === 2) return out('partly', 0.35 + 0.3 * (cloud ?? 0.5));
@@ -85,10 +101,11 @@ function classify(current) {
     const t = number(c.precipitation, 0, 100) === null ? 0.5 : clamp(wet / lots, 0, 1);
     return out('rain', 1, { rain: base + NUDGE * (2 * t - 1), thunder });
   }
-  if (code !== null && SNOW.has(code)) return out('cloudy', 1, { snow: true });
+  if (code !== null && Object.hasOwn(SNOW, code)) return out('cloudy', 1, { snow: true, snowfall: SNOW[code] });
 
   // A code this table does not know (or none at all): go by the numbers.
-  if ((number(c.snowfall, 0, 100) || 0) > 0) return out('cloudy', 1, { snow: true });
+  const flakes = number(c.snowfall, 0, 100) || 0; // cm
+  if (flakes > 0) return out('cloudy', 1, { snow: true, snowfall: unit(clamp(0.3 + 0.6 * (flakes / 1.5), 0.3, 0.9)) });
   if (wet > 0) return out('rain', 1, { rain: clamp(0.3 + 0.6 * (wet / 4), 0.3, 0.9) });
   const sky = cloud ?? 0;
   return out(sky < 0.25 ? 'clear' : sky < 0.7 ? 'partly' : 'cloudy', sky);
@@ -184,7 +201,7 @@ async function searchPlaces({ query, fetch, timeoutMs = 8000 } = {}) {
 
 // Never throws. `place` (the user's own city, from searchPlaces) wins over the time zone.
 // -> { ok: true, place, kind, cloud, rain, snow, fog, thunder, code,
-//      temperature (°C or null), isDay (boolean or null), fetchedAt }
+//      snowfall, wind, detail, temperature (°C or null), isDay (boolean or null), fetchedAt }
 // -> { ok: false, place (may be null), reason: 'no-place' | 'offline' | 'bad-response' }
 async function getWeather({ timeZone, place: chosen, fetch, now = Date.now(), timeoutMs = 8000 } = {}) {
   const place = customPlace(chosen) || placeFor(timeZone);

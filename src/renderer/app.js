@@ -1,7 +1,7 @@
 'use strict';
 
 (() => {
-  const { AsciiRain, AsciiSky, RainSound, SunClock, WeatherScene } = globalThis;
+  const { AsciiRain, AsciiSky, AsciiDrift, RainSound, SunClock, WeatherScene } = globalThis;
   const $ = (id) => document.getElementById(id);
   const STORAGE_KEY = 'ascii-rain';
   const IDLE_MS = 3000;
@@ -14,6 +14,7 @@
   const settings = loadSettings();
   const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
   const sky = new AsciiSky($('sky'), { theme: settings.theme, reducedMotion: motionQuery.matches });
+  const drift = new AsciiDrift($('drift'), { theme: settings.theme, reducedMotion: motionQuery.matches });
   const rain = new AsciiRain($('rain'), {
     theme: settings.theme,
     intensity: settings.intensity / 100,
@@ -21,6 +22,7 @@
     overlay: true,
   });
   let weather = null; // the last answer, or null until the first one
+  let season = 'summer'; // the one shown, worked out with each scene
   let scene = composeScene();
   const sound = new RainSound({
     volume: settings.volume / 100,
@@ -44,6 +46,7 @@
       volume: level(saved.volume, 60),
       intensity: level(saved.intensity, 50),
       mode: WeatherScene.MODES.includes(saved.mode) ? saved.mode : 'live',
+      season: WeatherScene.SEASONS.includes(saved.season) ? saved.season : 'auto',
       place: validPlace(saved.place),
     };
   }
@@ -102,14 +105,17 @@
   // --- Weather -------------------------------------------------------------
 
   let weatherTimer = 0;
+  let stormTimer = 0;
   let asked = 0; // counts requests, so that a late answer for an old city is dropped
 
   function composeScene() {
     // Where the sun is depends on the place; without one, the computer's clock is close enough.
     const at = settings.place || (weather && weather.place) ||
       WeatherScene.placeFromClock(new Date().getTimezoneOffset());
+    season = settings.season === 'auto' ? WeatherScene.seasonFor(new Date(), at.latitude) : settings.season;
     return WeatherScene.compose({
       mode: settings.mode,
+      season,
       weather,
       sky: SunClock.skyAt(Date.now(), at.latitude, at.longitude),
     });
@@ -118,8 +124,12 @@
   function showScene(atOnce = false) {
     scene = composeScene();
     sky.setScene(scene.sky);
+    drift.setScene(scene.drift);
     rain.setAmount(scene.rain, atOnce);
     sound.setScene(scene.sound);
+    $('season').textContent = settings.season === 'auto'
+      ? `${WeatherScene.SEASON_LABELS[season]} (auto)` : WeatherScene.SEASON_LABELS[season];
+    if (scene.storm && !stormTimer) stormTimer = setTimeout(strike, 4000 + Math.random() * 8000);
     $('where').textContent = statusText();
     $('credit').hidden = !scene.live;
   }
@@ -136,6 +146,28 @@
     if (weather.reason === 'offline') return 'No connection. Showing rain.';
     return 'The weather service did not answer. Showing rain.';
   }
+
+  // Lightning, then its thunder after the seconds the sound takes to arrive. Always far off.
+  function strike() {
+    stormTimer = 0;
+    if (!scene.storm) return;
+    const strength = scene.storm * (0.35 + 0.65 * Math.random());
+    // With reduced motion there is no flash, but the thunder still rolls.
+    if (!document.hidden) sky.flash(strength);
+    if (soundOn) sound.thunder({ delay: 1.5 + Math.random() * 5, strength });
+    stormTimer = setTimeout(strike, 15000 + Math.random() * 35000);
+  }
+
+  function setSeason(name) {
+    settings.season = name;
+    saveSettings();
+    showScene();
+  }
+
+  const nextSeason = () => {
+    const seasons = WeatherScene.SEASONS;
+    setSeason(seasons[(seasons.indexOf(settings.season) + 1) % seasons.length]);
+  };
 
   async function refreshWeather() {
     clearTimeout(weatherTimer);
@@ -269,6 +301,7 @@
     const theme = AsciiRain.THEMES[name];
     settings.theme = name;
     rain.setTheme(name);
+    drift.setTheme(name);
     sky.setTheme(name);
     $('theme').textContent = theme.label;
     matchBackground();
@@ -331,6 +364,7 @@
   $('sound').addEventListener('click', () => setSound(!soundOn));
   $('theme').addEventListener('click', nextTheme);
   $('mode').addEventListener('click', nextMode);
+  $('season').addEventListener('click', nextSeason);
   $('place').addEventListener('click', openCity);
   $('fullscreen').addEventListener('click', toggleFullscreen);
   $('hide').addEventListener('click', toggleControls);
@@ -350,6 +384,7 @@
     ArrowLeft: () => { setIntensity(settings.intensity - 5); notify(`Rain ${settings.intensity}%`); },
     c: () => { nextTheme(); notify(AsciiRain.THEMES[settings.theme].label); },
     w: () => { nextMode(); notify(WeatherScene.MODE_LABELS[settings.mode]); },
+    s: () => { nextSeason(); notify($('season').textContent); },
     l: openCity,
     f: toggleFullscreen,
     h: toggleControls,
@@ -391,17 +426,19 @@
 
   // --- Display changes -----------------------------------------------------
 
-  addEventListener('resize', () => { sky.resize(); rain.resize(); });
+  addEventListener('resize', () => { sky.resize(); drift.resize(); rain.resize(); });
   // Moving to a screen with another pixel density does not always fire resize.
   (function watchPixelRatio() {
     matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => {
       sky.resize();
+      drift.resize();
       rain.resize();
       watchPixelRatio();
     }, { once: true });
   })();
   motionQuery.addEventListener('change', (e) => {
     sky.setReducedMotion(e.matches);
+    drift.setReducedMotion(e.matches);
     rain.setReducedMotion(e.matches);
   });
   // Back online, or awake again after a sleep: look again rather than wait for the timer.
@@ -421,6 +458,7 @@
   showScene(true);
   wake();
   sky.start();
+  drift.start();
   rain.start();
   setInterval(showScene, SUN_EVERY_MS);
   setInterval(matchBackground, 500);

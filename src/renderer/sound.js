@@ -1,7 +1,7 @@
 'use strict';
 /*
  * RainSound: soft weather, synthesized entirely in code (no recordings).
- * The scene decides how much of each of four parts is heard:
+ * The scene decides how much of each of its parts is heard:
  *
  *   rain   body     warm filtered noise: distant rain          \  seamless loops, each
  *          air      brighter, quieter noise: the hiss of it     | crossfading to a random place
@@ -12,6 +12,13 @@
  *          phrases with pauses between them, in the echo of a glade
  *   night  a field of crickets (a loop, wandering like the rain's) and, rarely, an owl
  *   wind   a low breeze and a rustle of leaves, rising and falling in slow gusts
+ *   snow   a hush: dark, steady air, the faintest tick of flakes landing and,
+ *          now and then, snow sliding off a branch
+ *   drips  water falling from eaves and leaves when no rain does: round drips
+ *          nearby, at no regular interval, small ones farther off, and damp, still air
+ *   cicadas  the drone of a hot afternoon: a few groups, each swelling and fading
+ *   frogs  spring peepers, each peeping at its own pitch and pace, and a rare croak
+ *   storm  nothing to hear by itself: it holds the thunder ready for thunder()
  *
  * The rain goes through a short dark room and a gentle lowpass; everything
  * then shares a compressor and a safety limiter.
@@ -621,6 +628,223 @@
     return normalizeRms(out, rms);
   }
 
+  /** Scale so the loudest sample is 1. In place. */
+  function normalizePeak(out) {
+    let peak = 0;
+    for (let i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
+    if (peak > 0) for (let i = 0; i < out.length; i++) out[i] /= peak;
+    return out;
+  }
+
+  /**
+   * Snow letting go of a branch: a breath of sliding, a low dull thud where it
+   * lands and a short soft tail. Mono, peak 1, silent at both ends.
+   */
+  function renderFlump({ sampleRate = SAMPLE_RATE, seed = 1 } = {}) {
+    const random = createRandom(seed);
+    const slide = lerp(0.12, 0.3, random()); // seconds before it lands
+    const pitch = lerp(62, 95, random());
+    const thudTau = lerp(0.05, 0.09, random());
+    const tailTau = lerp(0.12, 0.24, random());
+    const hiss = lerp(0.3, 0.55, random());
+    const lp = onePole(lerp(400, 700, random()), sampleRate);
+    const out = new Float32Array(Math.round((slide + 0.9) * sampleRate));
+    const fade = 0.15 * sampleRate;
+    let n1 = 0, n2 = 0, phase = 0;
+    for (let i = 0; i < out.length; i++) {
+      const t = i / sampleRate;
+      const e = t - slide;
+      n1 += lp * (random() * 2 - 1 - n1);
+      n2 += lp * (n1 - n2);
+      const rising = ease(t / slide);
+      let y = hiss * 5 * n2 * (e < 0 ? 0.5 * rising * rising : (1 - 0.5 * Math.exp(-e / 0.012)) * Math.exp(-e / tailTau));
+      if (e >= 0) {
+        phase += (TAU * pitch * (1 + 0.6 * Math.exp(-e / 0.03))) / sampleRate;
+        y += (1 - Math.exp(-e / 0.008)) * Math.sin(phase) * Math.exp(-e / thudTau);
+      }
+      out[i] = y * ease((out.length - 1 - i) / fade);
+    }
+    return normalizePeak(out);
+  }
+
+  /**
+   * One channel of a distant thunder: low noise that swells in slowly (there
+   * is no crack), rolls unevenly through a few later swells and dies away. The
+   * swells are the same in both channels; `width` is how unrelated the noise is.
+   * It holds nothing above a few hundred Hz, so a low `sampleRate` is enough.
+   * Silent at both ends.
+   */
+  function renderThunder({ sampleRate = SAMPLE_RATE, seed = 1, channel = 0, width = 0.5, rms = 0.08 } = {}) {
+    const shape = createRandom(seed);
+    const rolls = lerp(4, 9, shape()); // seconds
+    const seconds = rolls + 4;
+    const n = Math.round(seconds * sampleRate);
+    const swells = [{ at: 0, rise: lerp(0.5, 1, shape()), tau: lerp(1.5, 3, shape()), level: 1 }];
+    const count = 2 + Math.floor(shape() * 2);
+    for (let k = 0; k < count; k++) {
+      swells.push({
+        at: rolls * lerp(0.15, 0.8, (k + shape()) / count), rise: lerp(0.35, 0.9, shape()),
+        tau: lerp(1.3, 2.6, shape()), level: lerp(0.4, 0.9, shape()),
+      });
+    }
+    // The swells move slowly next to the rumble itself: work them out a few
+    // hundred times a second and go in straight lines between.
+    const STEP = Math.max(1, Math.round(sampleRate / 750));
+    const wobble = createRandom(seed + 31);
+    const slow = onePole(2.2, sampleRate / STEP);
+    const typical = Math.sqrt(slow / 12); // what the wobble's two filters leave of the noise
+    let w1 = 0, w2 = 0;
+    const shapeAt = (i) => {
+      const t = i / sampleRate;
+      let envelope = 0;
+      for (const swell of swells) {
+        const e = t - swell.at;
+        if (e > 0) envelope += swell.level * ease(e / swell.rise) ** 2 * Math.exp(-Math.max(0, e - swell.rise) / swell.tau);
+      }
+      // The rolling: it is never the same from one moment to the next.
+      w1 += slow * (wobble() * 2 - 1 - w1);
+      w2 += slow * (w1 - w2);
+      return envelope * Math.max(0.3, 1 + (0.45 * w2) / typical) * ease((seconds - t) / 3.5);
+    };
+
+    const own = createRandom(seed + 7919 * (channel + 1));
+    const shared = createRandom(seed + 17);
+    const ownGain = Math.sqrt(clamp01(width));
+    const sharedGain = Math.sqrt(1 - clamp01(width));
+    const deep = onePole(70, sampleRate);
+    const hp = onePole(28, sampleRate);
+    const out = new Float32Array(n);
+    let envelope = shapeAt(0);
+    let envelopeStep = 0;
+    let lp = 0;
+    let d1 = 0, d2 = 0, b1 = 0, b2 = 0, h1 = 0, h2 = 0, power = 0;
+    for (let i = 0; i < n; i++) {
+      if (i % STEP === 0) {
+        envelopeStep = (shapeAt(i + STEP) - envelope) / STEP;
+        // The body opens up with each swell and closes again as it passes.
+        lp = onePole(90 + 260 * Math.min(1, envelope), sampleRate);
+      }
+      const x = ownGain * (own() * 2 - 1) + sharedGain * (shared() * 2 - 1);
+      d1 += deep * (x - d1);
+      d2 += deep * (d1 - d2);
+      b1 += lp * (x - b1);
+      b2 += lp * (b1 - b2);
+      let y = 4 * d2 + b2;
+      h1 += hp * (y - h1); y -= h1;
+      h2 += hp * (y - h2); y -= h2;
+      out[i] = envelope * y;
+      power += out[i] * out[i];
+      envelope += envelopeStep;
+    }
+    const scale = power > 0 ? rms / Math.sqrt(power / n) : 0;
+    for (let i = 0; i < n; i++) out[i] *= scale;
+    return out;
+  }
+
+  /**
+   * One channel of a seamlessly looping group of cicadas, far off in the heat:
+   * each is a narrow band of hiss, buzzing at its own rate. Every buzz fits the
+   * loop a whole number of times and the filters are settled at the loop point.
+   */
+  function renderCicadas({
+    sampleRate = SAMPLE_RATE, seconds = 5.3, seed = 1, channel = 0, count = 2,
+    lowPitch = 4300, highPitch = 8400, rms = 0.01,
+  } = {}) {
+    const n = Math.max(1, Math.round(seconds * sampleRate));
+    const random = createRandom(seed);
+    const out = new Float32Array(n);
+    const noise = new Float32Array(n);
+    const warmup = Math.min(n, Math.round(0.05 * sampleRate));
+    for (let k = 0; k < count; k++) {
+      // Always draw the same numbers for both channels.
+      const pitch = lowPitch * Math.pow(highPitch / lowPitch, random());
+      const q = lerp(4, 8, random());
+      const buzz = Math.max(1, Math.round(lerp(95, 210, random()) * (n / sampleRate))) / n; // cycles per sample
+      const start = random();
+      const near = random();
+      const pan = random() * 2 - 1;
+      const hiss = createRandom(seed + 7919 * (k + 1));
+      for (let i = 0; i < n; i++) noise[i] = hiss() * 2 - 1;
+
+      const side = channel === 0 ? -pan : pan;
+      const gain = (0.5 + 0.5 * near) * Math.sin((Math.PI / 4) * (1 + 0.85 * side));
+      const delay = side < 0 ? Math.round(-side * 0.0004 * sampleRate) : 0;
+      // The same band-pass twice over.
+      const w = (TAU * Math.min(pitch, 0.45 * sampleRate)) / sampleRate;
+      const alpha = Math.sin(w) / (2 * q);
+      const b0 = alpha / (1 + alpha);
+      const a1 = (-2 * Math.cos(w)) / (1 + alpha);
+      const a2 = (1 - alpha) / (1 + alpha);
+      // The buzz as a turning pointer, which needs no sine for each sample.
+      const turnC = Math.cos(TAU * buzz);
+      const turnS = Math.sin(TAU * buzz);
+      let c = Math.cos(TAU * (start - warmup * buzz));
+      let s = Math.sin(TAU * (start - warmup * buzz));
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0, z1 = 0, z2 = 0;
+      let index = (n - warmup + delay) % n;
+      for (let i = -warmup; i < n; i++) {
+        const x = noise[i < 0 ? i + n : i];
+        const y = b0 * (x - x2) - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = x;
+        const z = b0 * (y - y2) - a1 * z1 - a2 * z2;
+        y2 = y1; y1 = y;
+        z2 = z1; z1 = z;
+        if (i >= 0) {
+          const pulse = 0.5 + 0.5 * s;
+          out[index] += gain * z * (0.12 + pulse * pulse);
+        }
+        if (++index === n) index = 0;
+        const turned = c * turnC - s * turnS;
+        s = s * turnC + c * turnS;
+        c = turned;
+      }
+    }
+    return normalizeRms(out, rms);
+  }
+
+  /**
+   * One peep of a spring peeper: a short whistle that rises. `voice` picks the
+   * frog, which decides its pitch and length. Mono, peak 1, silent at both ends.
+   */
+  function renderPeep({ sampleRate = SAMPLE_RATE, voice = 0 } = {}) {
+    const own = createRandom(0xf706 + 7717 * voice);
+    const pitch = lerp(2500, 3200, own());
+    const seconds = lerp(0.09, 0.15, own());
+    const rise = Math.sqrt(lerp(1.08, 1.2, own()));
+    const out = new Float32Array(Math.round((seconds + 0.01) * sampleRate));
+    addNote(out, sampleRate, {
+      at: 0.005, seconds, from: pitch / rise, to: pitch * rise, bend: 0.7, attack: 0.3, release: 0.5, overtone: 0.04,
+    });
+    return normalizePeak(out);
+  }
+
+  /**
+   * One croak of a larger frog: a low note broken into a quick run of pulses.
+   * Mono, peak 1, silent at both ends.
+   */
+  function renderCroak({ sampleRate = SAMPLE_RATE, seed = 1 } = {}) {
+    const random = createRandom(seed);
+    const pitch = lerp(380, 620, random());
+    const rate = lerp(28, 45, random()); // pulses per second
+    const count = Math.round(lerp(0.25, 0.5, random()) * rate);
+    const lift = lerp(0.02, 0.1, random());
+    const length = Math.round((0.85 / rate) * sampleRate);
+    const out = new Float32Array(Math.round(((count - 1) / rate) * sampleRate) + length + 1);
+    for (let k = 0; k < count; k++) {
+      const u = count > 1 ? k / (count - 1) : 0.5;
+      const level = (0.3 + 0.7 * ease(u / 0.3)) * (0.3 + 0.7 * ease((1 - u) / 0.4));
+      const turn = (TAU * pitch * (1 + lift * u)) / sampleRate;
+      const start = Math.round((k / rate) * sampleRate);
+      for (let i = 0; i < length; i++) {
+        const envelope = Math.sin((Math.PI * i) / length);
+        const phase = turn * i;
+        out[start + i] += level * envelope * envelope
+          * (Math.sin(phase) + 0.35 * Math.sin(2 * phase) + 0.12 * Math.sin(3 * phase));
+      }
+    }
+    return normalizePeak(out);
+  }
+
   /** Identity up to 0.7, then bends smoothly so that nothing can exceed 0.95. */
   function renderLimitCurve(points = 4097) {
     const curve = new Float32Array(points);
@@ -765,10 +989,120 @@
     return assets;
   }
 
+  const SNOW_LAYERS = [
+    { name: 'hush', render: renderBed, seconds: 8.117, lowCut: 90, highCut: 420, width: 0.6, rms: 0.025 },
+    { name: 'flakes', render: renderPatter, seconds: 9.341, density: 26, lowPitch: 2200, highPitch: 5200, rms: 0.0015 },
+  ];
+  const FLUMPS = 4;
+  // The still, damp air the drips fall through: without it there would be
+  // nothing at all between one drip and the next.
+  const MIST = { seconds: 7.331, lowCut: 120, highCut: 900, width: 0.75, rms: 0.03 };
+  // Small drips all around, too far off to tell apart.
+  const TRICKLE = { seconds: 9.719, density: 14, lowPitch: 800, highPitch: 3400, rms: 0.0022 };
+  const EAVE_DRIPS = 12;
+  const CICADA_GROUPS = [
+    { seconds: 5.303, count: 2, rms: 0.017 },
+    { seconds: 6.143, count: 2, rms: 0.014 },
+    { seconds: 4.789, count: 2, rms: 0.011 },
+  ];
+  // The peepers, nearest first, as the birds are in FLOCK.
+  const PEEPERS = [
+    { far: 0.5, pan: 0.3, above: 0 },
+    { far: 0.8, pan: -0.6, above: 0.15 },
+    { far: 0.65, pan: -0.2, above: 0.35 },
+    { far: 0.9, pan: 0.75, above: 0.5 },
+    { far: 0.75, pan: 0.5, above: 0.65 },
+    { far: 0.95, pan: -0.85, above: 0.8 },
+  ];
+  const CROAKS = 3;
+  const THUNDERS = 5;
+
+  function* renderSnowAssets(sampleRate, seed) {
+    const assets = { sampleRate, layers: {}, flumps: [] };
+    for (let k = 0; k < SNOW_LAYERS.length; k++) {
+      const { name, render, ...options } = SNOW_LAYERS[k];
+      const channels = [];
+      for (let channel = 0; channel < 2; channel++) {
+        channels.push(render({ ...options, sampleRate, channel, seed: seed + 20000 + 1000 * k }));
+        yield;
+      }
+      assets.layers[name] = channels;
+    }
+    for (let i = 0; i < FLUMPS; i++) assets.flumps.push(renderFlump({ sampleRate, seed: seed + 22000 + i }));
+    return assets;
+  }
+
+  function* renderDripAssets(sampleRate, seed) {
+    const assets = { sampleRate, mist: [], trickle: [], drips: [], room: [] };
+    for (let channel = 0; channel < 2; channel++) {
+      assets.mist.push(renderBed({ ...MIST, sampleRate, channel, seed: seed + 23500 }));
+      yield;
+    }
+    for (let channel = 0; channel < 2; channel++) {
+      assets.trickle.push(renderPatter({ ...TRICKLE, sampleRate, channel, seed: seed + 23000 }));
+      yield;
+    }
+    for (let i = 0; i < EAVE_DRIPS; i++) {
+      assets.drips.push(renderDrip({ sampleRate, seed: seed + 24000 + i }));
+      if (i % 4 === 3) yield;
+    }
+    // The room the rain's drops are in.
+    for (let channel = 0; channel < 2; channel++) assets.room.push(renderRoom({ sampleRate, seed: seed + 7000, channel }));
+    return assets;
+  }
+
+  function* renderCicadaAssets(sampleRate, seed) {
+    const assets = { sampleRate, groups: [] };
+    for (let k = 0; k < CICADA_GROUPS.length; k++) {
+      const channels = [];
+      for (let channel = 0; channel < 2; channel++) {
+        if (k || channel) yield;
+        channels.push(renderCicadas({ ...CICADA_GROUPS[k], sampleRate, channel, seed: seed + 25000 + 1000 * k }));
+      }
+      assets.groups.push(channels);
+    }
+    return assets;
+  }
+
+  function* renderFrogAssets(sampleRate, seed) {
+    const assets = { sampleRate, peeps: [], croaks: [], glade: [] };
+    // The voice depends on the seed too: another spring, another pond.
+    for (let voice = 0; voice < PEEPERS.length; voice++) assets.peeps.push(renderPeep({ sampleRate, voice: seed + voice }));
+    yield;
+    for (let i = 0; i < CROAKS; i++) {
+      assets.croaks.push(renderCroak({ sampleRate, seed: seed + 28000 + i }));
+      yield;
+    }
+    assets.glade = renderGlade(sampleRate, seed);
+    return assets;
+  }
+
+  /** Thunder is all low, so a quarter of the samples hold it; the context plays it at its own rate. */
+  function thunderRate(sampleRate) {
+    return Math.min(sampleRate, Math.max(8000, Math.round(sampleRate / 4)));
+  }
+
+  function* renderStormAssets(sampleRate, seed) {
+    const assets = { sampleRate, thunderRate: thunderRate(sampleRate), thunders: [] };
+    for (let i = 0; i < THUNDERS; i++) {
+      const channels = [];
+      for (let channel = 0; channel < 2; channel++) {
+        if (i || channel) yield;
+        channels.push(renderThunder({ sampleRate: assets.thunderRate, channel, seed: seed + 29000 + 100 * i }));
+      }
+      assets.thunders.push(channels);
+    }
+    return assets;
+  }
+
   /** The parts of a scene, and the generator that renders what each one needs. */
-  const PARTS = { rain: renderAssets, birds: renderBirdAssets, night: renderNightAssets, wind: renderWindAssets };
+  const PARTS = {
+    rain: renderAssets, birds: renderBirdAssets, night: renderNightAssets, wind: renderWindAssets,
+    snow: renderSnowAssets, drips: renderDripAssets, cicadas: renderCicadaAssets, frogs: renderFrogAssets,
+    storm: renderStormAssets,
+  };
   const PART_NAMES = Object.keys(PARTS);
-  const DEFAULT_SCENE = { rain: 1, birds: 0, night: 0, wind: 0 };
+  const DEFAULT_SCENE = { rain: 1, birds: 0, night: 0, wind: 0, snow: 0, drips: 0, cicadas: 0, frogs: 0, storm: 0 };
 
   /** A scene with every level present and within 0..1; `base` supplies what is missing. */
   function completeScene(scene, base = DEFAULT_SCENE) {
@@ -783,10 +1117,17 @@
   const BIRD_GAIN = 0.36;
   const BIRD_ECHO = 1.4;
   const OWL_GAIN = 0.16;
+  // The same was done for these. Snow is meant to be the quietest scene there is.
+  const FLUMP_GAIN = 0.07;
+  const EAVE_DRIP_GAIN = 0.22;
+  const FROG_GAIN = 0.16;
+  const FROG_ECHO = 1.2;
+  const CROAK_GAIN = 0.5; // next to a peep
+  const THUNDER_GAIN = 0.32;
 
   /** Everything that follows from a scene. More of a part never makes any of it less. */
   function sceneMix(scene) {
-    const { rain, birds, night, wind } = completeScene(scene);
+    const { rain, birds, night, wind, snow, drips, cicadas, frogs, storm } = completeScene(scene);
     return {
       rain, // 1 is the rain exactly as it is by itself
       birds: BIRD_GAIN * Math.sqrt(birds),
@@ -794,7 +1135,19 @@
       birdPace: birds > 0 ? lerp(0.3, 1, birds) : 0, // 1 is the liveliest: the shortest pauses
       night: Math.pow(night, 0.75),
       owlPace: night > 0 ? lerp(0.4, 1, night) : 0,
-      wind,
+      // Up to 0.8 the level is the gain. Above, it is the gusts that grow (see
+      // `gale`), so the gain itself rises only half as fast.
+      wind: Math.min(wind, 0.8) + 0.5 * Math.max(0, wind - 0.8),
+      gale: Math.max(0, (wind - 0.8) / 0.2), // what makes a windy day of it; nothing up to 0.8
+      snow: Math.sqrt(snow),
+      flumpPace: snow > 0 ? lerp(0.4, 1, snow) : 0,
+      drips: Math.sqrt(drips),
+      dripPace: drips > 0 ? lerp(0.35, 1, drips) : 0,
+      cicadas: Math.pow(cicadas, 0.75),
+      frogs: FROG_GAIN * Math.sqrt(frogs),
+      frogCount: frogs > 0 ? PEEPERS.filter((frog) => frogs > frog.above).length : 0,
+      frogPace: frogs > 0 ? lerp(0.5, 1, frogs) : 0,
+      storm, // only keeps the thunder loaded
     };
   }
 
@@ -844,7 +1197,7 @@
 
   /**
    * The complete sound on any BaseAudioContext. Silent until fadeTo(1, ...).
-   * `assets` holds what the parts need, by name ({ rain, birds, night, wind },
+   * `assets` holds what the parts need, by name ({ rain, birds, night, ... },
    * each as its generator in PARTS returns it), or is the rain's alone. A part
    * without assets is silent until load() brings them; missing() lists those.
    */
@@ -1123,17 +1476,230 @@
             keepWandering(leaves, now, until);
             if (nextGust < now) nextGust = now;
             while (nextGust < until) {
-              const strength = random();
-              const tau = lerp(0.9, 2.2, random());
-              gust.gain.setTargetAtTime(lerp(0.8, 1.05, strength), nextGust, tau);
-              dark.frequency.setTargetAtTime(lerp(500, 800, strength), nextGust, tau);
-              stir.gain.setTargetAtTime(lerp(0.25, 1.2, strength * strength), nextGust, tau);
-              nextGust += lerp(2.5, 7, random());
+              // Above a level of 0.8 it is a windy day: the gusts go deeper, reach
+              // higher and take longer. Up to there `gale` is 0 and changes nothing.
+              const { gale } = levels;
+              const strength = Math.pow(random(), 1 - 0.25 * gale); // and more of them are strong
+              const tau = lerp(0.9, 2.2, random()) * (1 + 0.8 * gale);
+              gust.gain.setTargetAtTime(lerp(0.8 - 0.3 * gale, 1.05 + 0.05 * gale, strength), nextGust, tau);
+              dark.frequency.setTargetAtTime(lerp(500, 800 + 200 * gale, strength), nextGust, tau);
+              stir.gain.setTargetAtTime(lerp(0.25, 1.2 + 0.15 * gale, strength * strength), nextGust, tau);
+              nextGust += lerp(2.5, 7, random()) * (1 + 0.6 * gale);
             }
           },
           sleep() {
             rest(breeze);
             rest(leaves);
+          },
+        };
+      },
+
+      snow(part, bus) {
+        // Snow takes the echo out of everything, so there is no room here.
+        const hush = makeLayer(part.layers.hush, part.sampleRate, 1, bus, 0.3); // steady
+        const soft = lowpass(4200);
+        soft.connect(bus);
+        const flakes = makeLayer(part.layers.flakes, part.sampleRate, 1, soft, 0.6);
+        const flumps = part.flumps.map((data) => toBuffer(ctx, [data], part.sampleRate));
+        let nextFlump = null;
+
+        return {
+          wake(time) {
+            wander(hush, time);
+            wander(flakes, time);
+            nextFlump = null;
+          },
+          schedule(now, until) {
+            keepWandering(hush, now, until);
+            keepWandering(flakes, now, until);
+            const pace = levels.flumpPace;
+            if (!pace) return;
+            if (nextFlump === null || nextFlump < now) nextFlump = now + lerp(6, 25, random()) / pace;
+            while (nextFlump < until) {
+              play(flumps[Math.floor(random() * flumps.length)], nextFlump, {
+                rate: lerp(0.85, 1.15, random()), level: FLUMP_GAIN * lerp(0.5, 1, random()), pan: lerp(-0.7, 0.7, random()),
+              }, bus);
+              nextFlump += lerp(20, 60, random()) / pace;
+            }
+          },
+          sleep() {
+            rest(hush);
+            rest(flakes);
+          },
+        };
+      },
+
+      drips(part, bus) {
+        const near = gainNode(1);
+        near.connect(bus);
+        const room = ctx.createConvolver();
+        room.buffer = toBuffer(ctx, part.room, part.sampleRate);
+        near.connect(room).connect(gainNode(0.6)).connect(bus);
+        const mist = makeLayer(part.mist, part.sampleRate, 1, bus, 0.5);
+        const trickle = makeLayer(part.trickle, part.sampleRate, 1, near);
+        const drips = part.drips.map((data) => toBuffer(ctx, [data], part.sampleRate));
+        let nextDrip = null;
+
+        return {
+          wake(time) {
+            wander(mist, time);
+            wander(trickle, time);
+            nextDrip = null;
+          },
+          schedule(now, until) {
+            keepWandering(mist, now, until);
+            keepWandering(trickle, now, until);
+            const pace = levels.dripPace;
+            if (!pace) return;
+            if (nextDrip === null || nextDrip < now) nextDrip = now + lerp(0.2, 1.5, random());
+            while (nextDrip < until) {
+              const buffer = drips[Math.floor(random() * drips.length)];
+              const rate = lerp(0.8, 1.2, random());
+              const level = EAVE_DRIP_GAIN * lerp(0.35, 1, random());
+              const pan = lerp(-0.8, 0.8, random());
+              play(buffer, nextDrip, { rate, level, pan }, near);
+              // Sometimes a second drop follows the first off the same leaf.
+              if (random() < 0.25) {
+                play(buffer, nextDrip + lerp(0.14, 0.4, random()), {
+                  rate: rate * lerp(1.02, 1.1, random()), level: level * lerp(0.4, 0.8, random()), pan,
+                }, near);
+              }
+              nextDrip += lerp(1, 4, random()) / pace;
+            }
+          },
+          sleep() {
+            rest(mist);
+            rest(trickle);
+          },
+        };
+      },
+
+      cicadas(part, bus) {
+        // Far off: the air has taken the top away.
+        const air = lowpass(9500);
+        air.connect(bus);
+        const groups = part.groups.map((channels, k) => {
+          // Each group swells and fades by itself. The first never quite stops.
+          const swell = gainNode(k ? 0.4 : 0.8);
+          swell.connect(air);
+          return { swell, floor: k ? 0.08 : 0.45, next: 0, layer: makeLayer(channels, part.sampleRate, 1, swell, 0.5) };
+        });
+
+        return {
+          wake(time) {
+            for (const group of groups) {
+              wander(group.layer, time);
+              group.next = time + lerp(0, 12, random());
+            }
+          },
+          schedule(now, until) {
+            for (const group of groups) {
+              keepWandering(group.layer, now, until);
+              if (group.next < now) group.next = now;
+              while (group.next < until) {
+                group.swell.gain.setTargetAtTime(lerp(group.floor, 1, random()), group.next, lerp(2.5, 7, random()));
+                group.next += lerp(10, 30, random());
+              }
+            }
+          },
+          sleep() {
+            for (const group of groups) rest(group.layer);
+          },
+        };
+      },
+
+      frogs(part, bus) {
+        const glade = makeGlade(part, FROG_ECHO, bus);
+        const place = (far, pan) => {
+          // As with the birds: the farther off, the softer, the duller and the more echo.
+          const air = lowpass(lerp(9000, 4200, far));
+          const where = ctx.createStereoPanner();
+          where.pan.value = pan;
+          air.connect(where);
+          where.connect(gainNode(lerp(1, 0.25, far))).connect(bus);
+          where.connect(gainNode(lerp(0.3, 0.55, far))).connect(glade);
+          return air;
+        };
+        const peepers = PEEPERS.map(({ far, pan, above }, i) => ({
+          above, air: place(far, pan), peep: toBuffer(ctx, [part.peeps[i]], part.sampleRate),
+          every: lerp(0.8, 1.3, random()), next: null, left: 0,
+        }));
+        const croaker = place(0.7, -0.4);
+        const croaks = part.croaks.map((data) => toBuffer(ctx, [data], part.sampleRate));
+        let nextCroak = null;
+
+        return {
+          wake() {
+            for (const frog of peepers) frog.next = null;
+            nextCroak = null;
+          },
+          schedule(now, until) {
+            const pace = levels.frogPace;
+            let peeping = 0;
+            for (const frog of peepers) {
+              if (!pace || wanted.frogs <= frog.above) {
+                frog.next = null;
+                continue;
+              }
+              // Having been away, the nearest frog starts soon and the others join it.
+              if (frog.next === null || frog.next < now) {
+                frog.next = now + (peeping ? lerp(1, 8, random()) / pace : lerp(0.3, 1, random()));
+                frog.left = 8 + Math.floor(random() * 30);
+              }
+              peeping++;
+              while (frog.next < until) {
+                play(frog.peep, frog.next, { rate: lerp(0.99, 1.01, random()), level: lerp(0.7, 1, random()) }, frog.air);
+                // A long run of peeps, never quite in time, then a rest.
+                frog.next += frog.every * lerp(0.93, 1.07, random());
+                if (--frog.left <= 0) {
+                  frog.next += lerp(3, 12, random()) / pace;
+                  frog.left = 12 + Math.floor(random() * 40);
+                }
+              }
+            }
+            if (!pace) return;
+            if (nextCroak === null || nextCroak < now) nextCroak = now + lerp(4, 15, random()) / pace;
+            while (nextCroak < until) {
+              const buffer = croaks[Math.floor(random() * croaks.length)];
+              const rate = lerp(0.92, 1.08, random());
+              let at = nextCroak;
+              for (let count = 1 + Math.floor(random() * 3); count > 0; count--) {
+                play(buffer, at, { rate, level: CROAK_GAIN * lerp(0.6, 1, random()) }, croaker);
+                at += buffer.duration / rate + lerp(0.25, 0.5, random());
+              }
+              nextCroak = at + lerp(8, 25, random()) / pace;
+            }
+          },
+          sleep() {},
+        };
+      },
+
+      storm(part) {
+        // Nothing plays until thunder() is called, and that goes around the
+        // part's own level: thunder that has begun rolls on to its end.
+        const thunders = part.thunders.map((channels) => toBuffer(ctx, channels, part.thunderRate));
+        const chance = createRandom(seed + 9500); // its own, so thunder disturbs nothing else
+        let last = -1;
+
+        return {
+          wake() {},
+          schedule() {},
+          sleep() {},
+          thunder(time, strength) {
+            let k = Math.floor(chance() * (thunders.length - (last >= 0 ? 1 : 0)));
+            if (last >= 0 && k >= last) k++; // never the same one twice running
+            last = k;
+            const source = ctx.createBufferSource();
+            source.buffer = thunders[k];
+            source.playbackRate.value = lerp(0.86, 1.14, chance());
+            // The farther off, the softer and the darker.
+            const level = gainNode(THUNDER_GAIN * strength * lerp(0.8, 1, chance()));
+            const dark = lowpass(lerp(140, 700, strength));
+            const where = ctx.createStereoPanner();
+            where.pan.value = lerp(-0.5, 0.5, chance());
+            source.connect(level).connect(dark).connect(where).connect(squeeze);
+            release(source, level, dark, where);
+            source.start(time);
           },
         };
       },
@@ -1207,6 +1773,17 @@
           }
         }
       },
+      /**
+       * One distant thunder, from `time` (context time). `strength` 0.3 is far
+       * off and barely there, 1 as near as it comes. False, and nothing is
+       * heard, while the storm part has no assets.
+       */
+      thunder(time = ctx.currentTime, strength = 1) {
+        const level = clamp01(strength, 1);
+        if (!parts.storm) return false;
+        if (level > 0) parts.storm.thunder(Math.max(time, ctx.currentTime), level);
+        return true;
+      },
       /** Glide to another scene; fields left out keep their level. */
       setScene(next) {
         wanted = completeScene(next, wanted);
@@ -1243,6 +1820,7 @@
       this._graph = null;
       this._loading = null;
       this._heard = false;
+      this._thunders = []; // asked for while the thunder was still being rendered
       this._ticker = null;
       this._suspendTimer = null;
       this.context = null;
@@ -1312,6 +1890,10 @@
       await breathe();
       // Before anything has been heard there is nothing to glide from.
       this._graph.load(name, step.value, !this._heard);
+      if (name !== 'storm') return;
+      const waiting = this._thunders;
+      this._thunders = [];
+      if (this.running) for (const { at, strength } of waiting) this._graph.thunder(at, strength);
     }
 
     _play() {
@@ -1335,6 +1917,7 @@
       this.running = false;
       clearInterval(this._ticker);
       this._ticker = null;
+      this._thunders = [];
       if (this._graph) this._graph.fadeTo(0, FADE_OUT_TAU);
       // A suspended context uses no processor time.
       this._suspendTimer = setTimeout(() => {
@@ -1355,15 +1938,33 @@
     }
 
     /**
-     * What is heard, each from 0 to 1: { rain, birds, night, wind }. Fields left
-     * out keep their level. Glides over a few seconds; before the first start()
-     * it simply decides what the sound begins with.
+     * What is heard, each from 0 to 1: { rain, birds, night, wind, snow, drips,
+     * cicadas, frogs }, and `storm`, which makes no sound but has the thunder
+     * rendered and ready. Fields left out keep their level. Glides over a few
+     * seconds; before the first start() it simply decides what the sound begins with.
      */
     setScene(scene) {
       this._scene = completeScene(scene, this._scene);
       if (!this._graph) return;
       this._graph.setScene(this._scene);
       if (this.running) this._load().catch(() => {});
+    }
+
+    /**
+     * One distant thunder, `delay` seconds from now. `strength` 0.3 is far off
+     * and barely there, 1 as near as it comes: still soft, and never a crack.
+     * Does nothing while the sound is off. If the scene's `storm` was not set
+     * beforehand, this sets it, and the first thunder is late by the time it
+     * takes to render.
+     */
+    thunder({ delay = 0, strength = 1 } = {}) {
+      if (!this.running || !this._graph) return;
+      const wait = Number(delay);
+      const at = this.context.currentTime + (wait > 0 && Number.isFinite(wait) ? wait : 0);
+      const level = clamp01(strength, 1);
+      if (!level || this._graph.thunder(at, level)) return;
+      if (this._thunders.length < 4) this._thunders.push({ at, strength: level });
+      this.setScene({ storm: 1 });
     }
   }
 
@@ -1372,8 +1973,9 @@
     renderDroplet, renderDrip, renderRoom, renderBirdPhrase, renderOwl, renderCrickets, renderLeaves,
     renderLimitCurve, renderAssets, renderBirdAssets, renderNightAssets, renderWindAssets, volumeToGain,
     mixFor, sceneMix, buildGraph,
+    SNOW_LAYERS, CICADA_GROUPS, PEEPERS, renderFlump, renderThunder, renderCicadas, renderPeep, renderCroak,
+    renderSnowAssets, renderDripAssets, renderCicadaAssets, renderFrogAssets, renderStormAssets, thunderRate,
   });
-
 
   root.RainSound = RainSound;
   if (typeof module !== 'undefined') module.exports = RainSound;
