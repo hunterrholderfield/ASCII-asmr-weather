@@ -102,7 +102,12 @@
   class AsciiRain {
     constructor(canvas, options = {}) {
       this.canvas = canvas;
-      this.ctx = canvas.getContext('2d', { alpha: false });
+      // overlay: the canvas lies over a sky that paints the background, so this one stays clear.
+      this._overlay = !!options.overlay;
+      this.ctx = canvas.getContext('2d', { alpha: this._overlay });
+      this._amount = 1; // 0 = no rain at all; eased, so rain starts and stops gradually
+      this._shown = 1;
+      this._empty = false; // nothing is falling and the canvas is clear
       this._random = options.random || Math.random;
       this._theme = Object.hasOwn(THEMES, options.theme) ? options.theme : 'green';
       this._intensity = clampIntensity(options.intensity);
@@ -199,6 +204,12 @@
 
     setIntensity(value) { this._intensity = clampIntensity(value, this._intensity); }
 
+    /** How much of the rain falls, from 0 (none, once the last drops have landed) to 1. */
+    setAmount(value, atOnce = false) {
+      this._amount = clampIntensity(value, this._amount);
+      if (atOnce) this._shown = this._amount;
+    }
+
     setReducedMotion(on) { this._reduced = !!on; }
 
     resize() {
@@ -231,6 +242,7 @@
     step(dtSeconds) {
       const dt = clampDt(dtSeconds);
       if (!this.width) return;
+      if (this._empty && !this._amount) return; // dry: nothing to move or to paint
       if (dt) this._advance(dt);
       this._draw();
     }
@@ -390,11 +402,14 @@
       const ease = 1 - Math.exp(-dt / 0.9);
       this._density += (densityFor(this._intensity, this._reduced) - this._density) * ease;
       this._speed += (speedFor(this._intensity, this._reduced) - this._speed) * ease;
+      this._shown += (this._amount - this._shown) * (1 - Math.exp(-dt / 1.5));
+      if (Math.abs(this._amount - this._shown) < 0.004) this._shown = this._amount;
       const rnd = this._random;
+      let falling = 0;
 
       for (let l = 0; l < this._layers.length; l++) {
         const layer = this._layers[l];
-        const live = Math.round(layer.streams.length * this._density);
+        const live = Math.round(layer.streams.length * this._density * this._shown);
         for (let i = 0; i < layer.streams.length; i++) {
           const s = layer.streams[i];
           if (!s.active) {
@@ -407,6 +422,7 @@
           } else if (s.fade < 1) {
             s.fade = Math.min(1, s.fade + dt / 1.8);
           }
+          falling++;
           s.y += s.v * this._speed * dt;
           if (!s.landed && s.y >= s.ground) {
             s.landed = true;
@@ -432,6 +448,7 @@
       for (let i = 0; i < MAX_DROPLETS; i++) {
         const d = this._droplets[i];
         if (d.life <= 0) continue;
+        falling++;
         d.life -= dt;
         if (d.ring) continue;
         d.vy += gravity * dt;
@@ -439,6 +456,7 @@
         d.y += d.vy * dt;
         if (d.y > d.ground) { d.y = d.ground; d.vx = d.vy = 0; }
       }
+      this._empty = falling === 0; // the frame drawn after this one clears the canvas
     }
 
     // ---- drawing -----------------------------------------------------------------------------
@@ -449,14 +467,18 @@
       const ratio = this._ratio;
       ctx.globalAlpha = 1;
       const bw = this.canvas.width, bh = this.canvas.height;
-      ctx.fillStyle = THEMES[this._theme].background;
-      ctx.fillRect(0, 0, bw, bh);
-      const mistTop = Math.floor(bh * MIST_TOP);
-      const band = (bh - mistTop) / BANDS;
-      for (let i = 0; i < BANDS; i++) {
-        const y0 = mistTop + Math.floor(i * band);
-        ctx.fillStyle = this._bands[i];
-        ctx.fillRect(0, y0, bw, mistTop + Math.floor((i + 1) * band) - y0);
+      if (this._overlay) {
+        ctx.clearRect(0, 0, bw, bh);
+      } else {
+        ctx.fillStyle = THEMES[this._theme].background;
+        ctx.fillRect(0, 0, bw, bh);
+        const mistTop = Math.floor(bh * MIST_TOP);
+        const band = (bh - mistTop) / BANDS;
+        for (let i = 0; i < BANDS; i++) {
+          const y0 = mistTop + Math.floor(i * band);
+          ctx.fillStyle = this._bands[i];
+          ctx.fillRect(0, y0, bw, mistTop + Math.floor((i + 1) * band) - y0);
+        }
       }
 
       for (let l = 0; l < this._layers.length; l++) {

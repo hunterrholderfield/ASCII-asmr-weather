@@ -2,9 +2,28 @@
 
 <img src="build/icons/128x128.png" width="96" alt="ASCII Rain icon">
 
-Rain made of falling text, with the sound of soft rain. Open it and both begin; there is nothing to set up. It is meant for sleeping, reading or simply watching.
+The weather outside, drawn in falling and drifting text, with the sound that goes with it. Open it and both begin; there is nothing to set up. It is meant for sleeping, reading or simply watching.
 
-ASCII Rain runs on Windows, macOS and Linux. It works fully offline: no accounts, no telemetry, no updates in the background.
+| When it is | You see | You hear |
+| --- | --- | --- |
+| Raining | Rain made of falling characters under a heavy sky | Soft rain |
+| Cloudy | Drifting clouds | A slow breeze in the leaves |
+| Sunny | A sun that crosses the sky with the hours, a few clouds, birds | Birds chirping |
+| Night | A dark sky, stars and the moon in its current phase | Crickets, and now and then a distant owl |
+
+ASCII Rain runs on Windows, macOS and Linux. There are no accounts, no telemetry and no updates in the background.
+
+## Weather and privacy
+
+When it opens, and every 15 minutes after that, the app looks up the current weather with [Open-Meteo](https://open-meteo.com/), a free and open weather service. It does not ask where you are. It reads the time zone your computer is set to, such as `America/Chicago`, and asks for the weather at that zone's reference city, so the only thing sent is a pair of coordinates shared by everyone in your time zone.
+
+A time zone is wide. For the weather where you actually are, choose **City** (or press L) and search for your town. What you type is sent to Open-Meteo's search once, and from then on the app asks for the weather at that town instead. The choice is saved on your computer; **Use my time zone** undoes it.
+
+The position of the sun and the phase of the moon are worked out on your computer from the date. Snow and fog have no scene of their own yet and are shown as cloud.
+
+Without a connection the app still works: it shows and plays rain, as it always did, and looks again every two minutes. You can also pick a scene yourself with the weather button (or W): Live weather, Rain, Clouds, Sun or Night.
+
+Those two requests to Open-Meteo are the only ones the app makes. The window itself has no access to the network.
 
 ## Download and run
 
@@ -65,6 +84,8 @@ sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox
 | Space or M | Sound on or off |
 | Up / Down | Volume |
 | Left / Right | Rain intensity |
+| W | Live weather, or a scene of your choice |
+| L | Choose your city |
 | C | Change color |
 | F (or F11 on Windows and Linux) | Fullscreen |
 | H, or double-click when hidden | Hide or show the controls |
@@ -95,13 +116,19 @@ Pushing a tag such as `v1.0.0` to GitHub builds everything on GitHub Actions and
 
 ## How the sound is made
 
-There are no recordings. The rain is computed on your computer with the Web Audio API:
+There are no recordings. Everything is computed on your computer with the Web Audio API. The rain:
 
 - **Distant rain** is filtered random noise: a warm, low layer and a quieter, brighter one.
 - **Patter** is made of hundreds of tiny, quickly fading taps per second. A denser layer joins as you raise the intensity.
 - **Near drops** and soft drips are placed at random moments while the app runs.
 
+The other scenes are made the same way: eight birds of six kinds that each sing a few phrases and rest, a field of crickets that are never quite in step, and a breeze whose gusts move its level and brightness together.
+
 The noise and patter are loops that keep crossfading to random places, so you should not hear them repeat. Everything then passes through a small, dark room effect, a gentle lowpass filter and a limiter that keeps it soft. The code is in `src/renderer/sound.js`.
+
+## Credits
+
+Weather data by [Open-Meteo.com](https://open-meteo.com/), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Its free service is for non-commercial use. The list of time zone cities in `src/main/places.json` is made from the public-domain [IANA time zone database](https://www.iana.org/time-zones) by `scripts/make-places.js`.
 
 ## Contributing
 

@@ -3,13 +3,23 @@
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, Menu, ipcMain, nativeTheme, session } = require('electron');
+const { getWeather, searchPlaces } = require('./weather');
 
 const INDEX_FILE = path.join(__dirname, '..', 'renderer', 'index.html');
 const INDEX_URL = pathToFileURL(INDEX_FILE).href;
 const BACKGROUND = '#05080a';
 const isMac = process.platform === 'darwin';
 
+// The only addresses the app ever contacts, and only from the main process.
+const WEATHER_URLS = [
+  'https://api.open-meteo.com/v1/forecast?*',
+  'https://geocoding-api.open-meteo.com/v1/search?*',
+];
+const MIN_REQUEST_GAP_MS = 1000;
+
 let mainWindow = null;
+let weatherSession = null;
+let lastRequestAt = 0;
 
 // The rain sound starts as soon as the window opens.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -34,6 +44,7 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform === 'win32') app.setAppUserModelId('io.github.asciirain.app');
     Menu.setApplicationMenu(isMac ? macMenu() : null);
     lockDownSession(session.defaultSession);
+    weatherSession = createWeatherSession();
     registerIpc();
     createWindow();
   });
@@ -99,6 +110,26 @@ function registerIpc() {
     mainWindow.setFullScreen(next);
     return next;
   });
+  // The page cannot reach the network. It asks here, and gets back only checked values.
+  const fetch = (url, options) => weatherSession.fetch(url, { ...options, redirect: 'error' });
+  const tooSoon = () => {
+    const now = Date.now();
+    if (now - lastRequestAt < MIN_REQUEST_GAP_MS) return true;
+    lastRequestAt = now;
+    return false;
+  };
+  ipcMain.handle('weather:get', (event, place) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    if (tooSoon()) return { ok: false, place: null, reason: 'offline' };
+    // The time zone is read on every call: it changes when the computer travels.
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return getWeather({ timeZone, place, fetch });
+  });
+  ipcMain.handle('weather:search', (event, query) => {
+    if (!isTrustedSender(event)) throw new Error('Untrusted sender');
+    if (tooSoon()) return { ok: false, reason: 'offline' };
+    return searchPlaces({ query, fetch });
+  });
   ipcMain.on('desktop:quit', (event) => {
     if (isTrustedSender(event)) app.quit();
   });
@@ -117,15 +148,29 @@ function lockDownSession(ses) {
   ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   ses.setPermissionCheckHandler(() => false);
   ses.setDevicePermissionHandler(() => false);
-  // The app is fully offline. Without the next two lines Chromium downloads a
-  // spelling dictionary on Windows and Linux.
+  // Without the next two lines Chromium downloads a spelling dictionary on
+  // Windows and Linux.
   ses.setSpellCheckerEnabled(false);
   if (!isMac) ses.setSpellCheckerLanguages([]);
-  // The page never needs the network either, so refuse every request from it.
+  // The page never needs the network, so refuse every request from it. The
+  // weather is fetched by the main process in a session of its own.
   ses.webRequest.onBeforeRequest(
     { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
     (_details, callback) => callback({ cancel: true })
   );
+}
+
+// A session used for nothing but the weather: kept in memory only, so no
+// cookies or cache reach the disk, and closed to every other address.
+function createWeatherSession() {
+  const ses = session.fromPartition('weather', { cache: false });
+  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  ses.setPermissionCheckHandler(() => false);
+  ses.setSpellCheckerEnabled(false);
+  ses.webRequest.onBeforeRequest((details, callback) => {
+    callback({ cancel: !WEATHER_URLS.some((pattern) => details.url.startsWith(pattern.slice(0, -1))) });
+  });
+  return ses;
 }
 
 function macMenu() {

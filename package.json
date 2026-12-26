@@ -1,9 +1,9 @@
 {
   "name": "ascii-rain",
   "productName": "ASCII Rain",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Falling ASCII rain with a soft, synthesized rain sound",
+  "description": "The weather outside in falling ASCII, with soft synthesized sound",
   "license": "MIT",
   "author": "ASCII Rain contributors",
   "main": "src/main/main.js",

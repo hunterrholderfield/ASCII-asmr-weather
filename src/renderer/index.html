@@ -8,7 +8,13 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<canvas id="rain" role="img" aria-label="Characters falling like rain"></canvas>
+<canvas id="sky" aria-hidden="true"></canvas>
+<canvas id="rain" role="img" aria-label="The sky, drawn with characters"></canvas>
+
+<div id="status">
+  <p id="where" role="status"></p>
+  <p id="credit">Weather data by Open-Meteo.com</p>
+</div>
 
 <div id="controls" role="group" aria-label="Controls">
   <button id="sound" type="button" aria-pressed="true" title="Sound on or off (Space)">Sound on</button>
@@ -16,6 +22,8 @@
     <input id="volume" type="range" min="0" max="100" step="5"></label>
   <label title="Rain (Left / Right)"><span>Rain</span>
     <input id="intensity" type="range" min="0" max="100" step="5"></label>
+  <button id="mode" type="button" title="Follow the live weather, or pick a scene (W)">Live weather</button>
+  <button id="place" type="button" title="Choose your city (L)">City</button>
   <button id="theme" type="button" title="Change color (C)">Green</button>
   <button id="fullscreen" type="button" title="Fullscreen (F)">Fullscreen</button>
   <button id="hide" type="button" title="Hide the controls (H)">Hide</button>
@@ -23,7 +31,28 @@
 
 <p id="notice" role="status"></p>
 
+<dialog id="city" aria-labelledby="city-title">
+  <form id="city-form">
+    <h2 id="city-title">Your city</h2>
+    <p id="city-now"></p>
+    <div class="row">
+      <input id="city-name" type="text" maxlength="60" autocomplete="off" spellcheck="false"
+        placeholder="Type a city" aria-label="City name">
+      <button type="submit">Search</button>
+    </div>
+    <ul id="city-results"></ul>
+    <p id="city-note" role="status"></p>
+    <div class="row">
+      <button id="city-auto" type="button">Use my time zone</button>
+      <button id="city-close" type="button">Close</button>
+    </div>
+  </form>
+</dialog>
+
 <script src="rain.js"></script>
+<script src="sky.js"></script>
+<script src="sun.js"></script>
+<script src="scene.js"></script>
 <script src="sound.js"></script>
 <script src="app.js"></script>
 </body>

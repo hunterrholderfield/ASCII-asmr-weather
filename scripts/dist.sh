@@ -15,7 +15,7 @@ if [ $# -eq 0 ]; then
   esac
 fi
 
-for file in index.html style.css app.js rain.js sound.js; do
+for file in index.html style.css app.js rain.js sky.js sun.js scene.js sound.js; do
   [ -f "src/renderer/$file" ] || { echo "Missing src/renderer/$file" >&2; exit 1; }
 done
 
