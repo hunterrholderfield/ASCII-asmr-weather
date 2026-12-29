@@ -1,7 +1,7 @@
 {
   "name": "ascii-seasons-weather",
   "productName": "ASCII Seasons & Weather",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "The weather outside in falling ASCII, with soft synthesized sound",
   "license": "MIT",
