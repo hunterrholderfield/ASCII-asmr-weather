@@ -173,4 +173,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE). The downloads also contain Electron and Chromium, whose licenses are included with the app.
+Created and maintained by [ANOMALIZING LLC](https://anomaliz.ing). Released under the [MIT License](LICENSE).
+
+The downloads also contain Electron and Chromium, whose licenses are included with the app.
